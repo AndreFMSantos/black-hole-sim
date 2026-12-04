@@ -1,6 +1,6 @@
 # v2.4 — filamentary texture of the thin disk and glare fix (2026-11-14)
 
-Origin: André compared our disk (v0.7d/0.8d) with the *Interstellar* Gargantua ("ours looks fake, smooth, with no detail") and saw flashes of blue streaks in the clip `v08d-spin-polish.mp4`.
+Origin: the author compared our disk (v0.7d/0.8d) with the *Interstellar* Gargantua ("ours looks fake, smooth, with no detail") and saw flashes of blue streaks in the clip `v08d-spin-polish.mp4`.
 
 ## 1. Why our disk looked smooth
 The stationary Novikov–Thorne only gives T(r): it has no azimuthal structure. The texture we had was a smooth modulation (`k = 0.55…1.15`, 2 octaves, frequencies 3/9 in azimuth and 9/28 in ln r, with a fixed spiral). In the film (DNGR, James et al. 2015, [memory]) the geometry is physical but the disk is artistic, with texture; the look comes from **fine azimuthal filaments** stretched by the differential rotation and magnified by the lens.
@@ -17,11 +17,11 @@ Limits: textures at the level of value noise (cubic grid visible by eye when zoo
 - **New default:** `--glare-cap 1.5` (0 = old behaviour). `ctest` 3/3. The time-lapse video (s09–s11) was not regenerated, only the separate clip has the defect.
 
 ## v2.6 — spiral arms, rings with gaps and variable thickness (2026-11-15)
-Origin: André found the cinematic disk (v2.4) still far from Interstellar and expected "debris rings or arms like in a galaxy, with randomness in thickness".
+Origin: the author found the cinematic disk (v2.4) still far from Interstellar and expected "debris rings or arms like in a galaxy, with randomness in thickness".
 - `--disk-arms m,pitch,amp[,r]`: `f = 1 + amp cos(m ψ)`, `ψ = φ − Ω_p t − ln r / tan(pitch)` (logarithmic spiral rotating as a **rigid pattern** of Kerr angular velocity Ω(r_p), i.e. a density wave, not wound up by the differential rotation).
 - `--disk-rings amp[,freq,gap]`: 1D noise in ln r (2 octaves) in `exp(amp (2n − 1))`, with gaps where `n < gap` (emission ∝ (n/gap)²): bands and gaps as in protoplanetary disks.
 - `--hr-var amp[,scale]`: only in layer mode (`--hr`): thickness `H(r) exp(amp · n)` with `n ∈ [0,1]` (it only increases: the step limit is based on σ(r) and would be unsafe with thinner layers). In layer mode the effect got diluted; the convincing look is that of the **thin disk**.
 - They apply to the thin disk (factor on the surface luminosity) and to the layer density. **Aesthetic**; with amp = 0 (default) the old code is identical (`ctest` 3/3). (example image dropped: no physical basis) (`--cinematic --a 0.95 --theta 62 --dist 45 --fov 40 --rout 38 --exposure 3.5 --tpeak 7500 --bloom 0.3 --time 300 --disk-tex 0.9,60,5,5 --disk-arms 3,16,0.8,14 --disk-rings 0.8,9,0.25`).
 
-## Decision (André, 2026-11-15): drop the aesthetic texture from the video
-"The disk with shadows/arms does not look realistic: I still see a solid disk with texture applied." Without a physical simulation that generates it (an optically thick thin disk with MRI would require radiation-MHD, out of reach), **`--disk-tex`, `--disk-arms`, `--disk-rings` and `--hr-var` no longer appear in the video** (segments s11d/s11e removed) and stay in the code only as aesthetic options, off by default, with no physical claim. The only source of physical structure we have is GRMHD (radio, hot plasma), which André approved.
+## Decision (the author, 2026-11-15): drop the aesthetic texture from the video
+"The disk with shadows/arms does not look realistic: I still see a solid disk with texture applied." Without a physical simulation that generates it (an optically thick thin disk with MRI would require radiation-MHD, out of reach), **`--disk-tex`, `--disk-arms`, `--disk-rings` and `--hr-var` no longer appear in the video** (segments s11d/s11e removed) and stay in the code only as aesthetic options, off by default, with no physical claim. The only source of physical structure we have is GRMHD (radio, hot plasma), which the author approved.

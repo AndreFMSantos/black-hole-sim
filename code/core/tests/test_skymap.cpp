@@ -12,7 +12,7 @@ TEST_CASE("half_to_float: known values") {
   CHECK(sky::half_to_float(0xC000) == -2.0f);
   CHECK(sky::half_to_float(0x7BFF) == 65504.0f);
   CHECK(sky::half_to_float(0x0000) == 0.0f);
-  CHECK(sky::half_to_float(0x0001) == doctest::Approx(std::ldexp(1.0, -24)));  // smallest subnormal
+  CHECK(sky::half_to_float(0x0001) == doctest::Approx(std::ldexp(1.0, -24)).scale(0));  // smallest subnormal
   CHECK(sky::half_to_float(0x3555) == doctest::Approx(0.33325).epsilon(1e-3));
   CHECK(std::isinf(sky::half_to_float(0x7C00)));
 }

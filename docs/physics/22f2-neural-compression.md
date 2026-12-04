@@ -5,7 +5,7 @@ created: 2026-11-12
 
 # v2.2f-a2 — A neural network to compress the GRMHD data? An exploration with numbers
 
-André's question (2026-11-12): instead of storing the data, train a neural network that reproduces it and thus reduce the space. Decision on direction **postponed** until we explored the question. Context: [22f-grmhd-snapshot](22f-grmhd-snapshot.md). Scripts in `code/tools/exp/` (reproducible). References in [references](../REFERENCES.md).
+The author's question (2026-11-12): instead of storing the data, train a neural network that reproduces it and thus reduce the space. Decision on direction **postponed** until we explored the question. Context: [22f-grmhd-snapshot](22f-grmhd-snapshot.md). Scripts in `code/tools/exp/` (reproducible). References in [references](../REFERENCES.md).
 
 ## Is there really a space problem?
 Measured/computed with the real snapshot (151 MB, 4.72 M cells × 8 `float32` variables; 1001 per simulation):

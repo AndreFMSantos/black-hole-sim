@@ -69,7 +69,7 @@ TEST_CASE("wormhole: B = rho is the boundary cross/turn back (throat = photon sp
       REQUIRE(wh::trace(p, l_c, hi, 1e5).side == +1);
       for (int i = 0; i < 40; ++i) { const double m = 0.5 * (lo + hi); (wh::trace(p, l_c, m, 1e5).side == -1 ? lo : hi) = m; }
       const double a_crit = 0.5 * (lo + hi);
-      CHECK(std::sin(M_PI - a_crit) == doctest::Approx(sin_crit).epsilon(2e-3));
+      CHECK(std::sin(M_PI - a_crit) == doctest::Approx(sin_crit).epsilon(2e-3).scale(0));
     }
   }
 }

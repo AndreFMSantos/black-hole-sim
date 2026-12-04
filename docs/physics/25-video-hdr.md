@@ -25,14 +25,14 @@ There is no calibrated HDR screen on this computer: the on-screen look was not s
 `data/timelapse_hdr/full/timelapse_en_hdr.mp4` (inside the project, outside Git): 3840×2160, 30 fps, **182 s** (5460 frames), HEVC Main10, 323 MB, BT.2020/PQ with mastering display and MaxCLL/MaxFALL, English text. Order: v0.1 … v0.9c, **v2.2b** (radio torus, 12 s), **v2.2g** (our GRMHD, 14 s, 201 snapshots linearly blended), **v2.4** (cinematic disk, 13 s), v1.0 (final route, 40 s). The global camera uses the reference duration of 143 s, so segments v0.1–v0.5b (SDR, in an HDR container) were not re-rendered. Render: GPU ~3 h 10 min in the background (s12 at 4K 32 samples ~45 min), assembly ~17 min. Wormhole and Kerr-Newman were not included (no GPU port yet).
 
 ## Video v2 (2026-11-15)
-`data/timelapse_hdr/full/timelapse_v2_en_hdr.mp4`: 3840×2160, 30 fps, **233 s**, 465 MB, HDR10 (BT.2020/PQ; MaxCLL 1500 / MaxFALL 35 measured, luma peak 1464 cd/m² and max FALL 34.8 in 466 sampled frames). Answers to André's feedback ("the GRMHD is too turbulent", "the disk does not look like Interstellar's; I expected arms/rings"):
+`data/timelapse_hdr/full/timelapse_v2_en_hdr.mp4`: 3840×2160, 30 fps, **233 s**, 465 MB, HDR10 (BT.2020/PQ; MaxCLL 1500 / MaxFALL 35 measured, luma peak 1464 cd/m² and max FALL 34.8 in 466 sampled frames). Answers to the author's feedback ("the GRMHD is too turbulent", "the disk does not look like Interstellar's; I expected arms/rings"):
 - **GRMHD (20 s):** instead of 141 dumps of 50 M at ~500 M/s, a new run from the t = 10 000 M restart with 2 M dumps for 600 M (300 dumps, 0 NaN, rc = 0), shown at 30 M/s with a linear blend of 2 frames per dump. The run was measured at ~5–13 s/M depending on whether the GPU was shared. The dump numbering continues from the restart (201–500).
 - **Disk:** v2.4 (filaments, 10 s) and **v2.6** (spiral arms + rings with gaps, 14 s).
 - **New variants (SDR in an HDR container):** wormhole with two skies (14 s), charge ramp Q 0 → 1.1 (12 s) and Λ ramp 0 → 0.045 (8 s).
 - **Text:** the video's Noto Sans font has no `≈ √ ≤ →`: replaced by `~`, `sqrt`, `<` (checked against the cmap table). The cached file name is `titled_en_hdr.mov` (an `rm` with another name left old clips; always check against `key_en.txt`).
 - **Duration per segment:** s11b 12, s11c 20, s11d 10, s11e 14, s11f 14, s11g 12, s11h 8 s; total render ~6 h of GPU (double-precision charge ~20 s/frame; GRMHD ~7 s/frame; final 4K ~45 min).
 
-## Video v3 (2026-11-15, after André's feedback)
+## Video v3 (2026-11-15, after the author's feedback)
 `timelapse_v3_en_hdr.mp4`: 170 s (169 s of segments + 1 s tail of the last one, which was rendered with the overlap), 3840×2160, HDR10, English text. Removed: the disk with texture/arms/rings (s11d, s11e; "solid disk with texture applied", no physical basis), the final offline route (s12; "does not make sense to show": the observer motion is the global camera C(t) throughout the video) and the 16K sky (dropped, 2.3× darker). What stayed: v0.1 … v0.9c, radio (torus), own GRMHD (20 s, approved), wormhole, charge and Λ. The removed segments and the 233 s v2 no longer exist as files.
 
-> Note (2026-11-16): GPU segments rendered with a non-zero camera azimuth (`--phi`) between v2.7 and v3.1 ignored it (`k.phi` inside a comment); see `tasks.md`.
+> Note (2026-11-16): GPU segments rendered with a non-zero camera azimuth (`--phi`) between v2.7 and v3.1 ignored it (`k.phi` inside a comment); fixed.

@@ -34,7 +34,7 @@ TEST_CASE("grmhd: FMKS theta(X1, X2) and its derivatives match the numpy impleme
     {6.9000000000000004, 0.93000000000000005, 2.7529864225407281, 0.0098359966250024175, 5.1033782703855515},
   };
   for (const auto& r : ref) {
-    CHECK(m.theta(r[0], r[1]) == doctest::Approx(r[2]).epsilon(1e-13));
+    CHECK(m.theta(r[0], r[1]) == doctest::Approx(r[2]).epsilon(1e-13).scale(0));
     CHECK(m.dtheta_dX1(r[0], r[1]) == doctest::Approx(r[3]).epsilon(1e-12).scale(1e-3));
     CHECK(m.dtheta_dX2(r[0], r[1]) == doctest::Approx(r[4]).epsilon(1e-12));
   }

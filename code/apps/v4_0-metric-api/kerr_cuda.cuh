@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "df64_cuda.cuh"
 #include "dop853_coeffs.cuh"
 
 namespace bk {
@@ -29,6 +30,7 @@ struct Trace {
 // (the byte-for-byte regression of the float cases failed when these terms used a shared r*r)
 __device__ __forceinline__ float mulrn(float a, float b) { return __fmul_rn(a, b); }
 __device__ __forceinline__ double mulrn(double a, double b) { return __dmul_rn(a, b); }
+__device__ __forceinline__ df64 mulrn(df64 a, df64 b) { return a * b; }
 template <class T>
 __device__ __forceinline__ T lam_r4(T lam, T r) { return mulrn(mulrn(lam, mulrn(r, r)), mulrn(r, r)); }  // Lambda r^4
 // v2.1c: lam = Lambda (Schwarzschild-de Sitter, only a = 0, q2 = 0): Delta = r^2 f(r) = r^2 - 2 r - Lambda r^4/3 (R = r^4 - Delta K is still the radial null function, E = 1)
@@ -150,40 +152,68 @@ __device__ __forceinline__ F* tf_from(const S* y, F* tf) {
 // S = double, F = float: "mixed" (float increments added to a double accumulator).
 template <class S, class F, class M>
 __device__ __forceinline__ F dp45_step(const Cn<F, M>& c, const S* y, S h, S* yn, F* k1, F* k7, F atol, F rtol, F atol_phi) {
-  F k2[6], k3[6], k4[6], k5[6], k6[6], tf[6];
+  F k2[6], k3[6], k4[6], k5[6], k6[6];
   S t[6];
   const F hf = F(h);
-  deriv(tf_from(y, tf), k1, c);
+  if constexpr (std::is_same<S, F>::value) {
+    deriv(y, k1, c);
 #pragma unroll
-  for (int i = 0; i < 6; ++i) { t[i] = y[i] + S(hf * (F(1.0 / 5) * k1[i])); tf[i] = F(t[i]); }
-  deriv(tf, k2, c);
+    for (int i = 0; i < 6; ++i) t[i] = y[i] + S(hf * (F(1.0 / 5) * k1[i]));
+    deriv(t, k2, c);
 #pragma unroll
-  for (int i = 0; i < 6; ++i) { t[i] = y[i] + S(hf * (F(3.0 / 40) * k1[i] + F(9.0 / 40) * k2[i])); tf[i] = F(t[i]); }
-  deriv(tf, k3, c);
+    for (int i = 0; i < 6; ++i) t[i] = y[i] + S(hf * (F(3.0 / 40) * k1[i] + F(9.0 / 40) * k2[i]));
+    deriv(t, k3, c);
 #pragma unroll
-  for (int i = 0; i < 6; ++i) { t[i] = y[i] + S(hf * (F(44.0 / 45) * k1[i] + F(-56.0 / 15) * k2[i] + F(32.0 / 9) * k3[i])); tf[i] = F(t[i]); }
-  deriv(tf, k4, c);
+    for (int i = 0; i < 6; ++i) t[i] = y[i] + S(hf * (F(44.0 / 45) * k1[i] + F(-56.0 / 15) * k2[i] + F(32.0 / 9) * k3[i]));
+    deriv(t, k4, c);
 #pragma unroll
-  for (int i = 0; i < 6; ++i) {
-    t[i] = y[i] + S(hf * (F(19372.0 / 6561) * k1[i] + F(-25360.0 / 2187) * k2[i] + F(64448.0 / 6561) * k3[i] + F(-212.0 / 729) * k4[i]));
-    tf[i] = F(t[i]);
+    for (int i = 0; i < 6; ++i)
+      t[i] = y[i] + S(hf * (F(19372.0 / 6561) * k1[i] + F(-25360.0 / 2187) * k2[i] + F(64448.0 / 6561) * k3[i] + F(-212.0 / 729) * k4[i]));
+    deriv(t, k5, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i)
+      t[i] = y[i] + S(hf * (F(9017.0 / 3168) * k1[i] + F(-355.0 / 33) * k2[i] + F(46732.0 / 5247) * k3[i] + F(49.0 / 176) * k4[i] +
+                            F(-5103.0 / 18656) * k5[i]));
+    deriv(t, k6, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i)
+      yn[i] = y[i] + S(hf * (F(35.0 / 384) * k1[i] + F(500.0 / 1113) * k3[i] + F(125.0 / 192) * k4[i] + F(-2187.0 / 6784) * k5[i] +
+                             F(11.0 / 84) * k6[i]));
+    deriv(yn, k7, c);
+  } else {
+    F tf[6];
+    deriv(tf_from(y, tf), k1, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i) { t[i] = y[i] + S(hf * (F(1.0 / 5) * k1[i])); tf[i] = F(t[i]); }
+    deriv(tf, k2, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i) { t[i] = y[i] + S(hf * (F(3.0 / 40) * k1[i] + F(9.0 / 40) * k2[i])); tf[i] = F(t[i]); }
+    deriv(tf, k3, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i) { t[i] = y[i] + S(hf * (F(44.0 / 45) * k1[i] + F(-56.0 / 15) * k2[i] + F(32.0 / 9) * k3[i])); tf[i] = F(t[i]); }
+    deriv(tf, k4, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i) {
+      t[i] = y[i] + S(hf * (F(19372.0 / 6561) * k1[i] + F(-25360.0 / 2187) * k2[i] + F(64448.0 / 6561) * k3[i] + F(-212.0 / 729) * k4[i]));
+      tf[i] = F(t[i]);
+    }
+    deriv(tf, k5, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i) {
+      t[i] = y[i] + S(hf * (F(9017.0 / 3168) * k1[i] + F(-355.0 / 33) * k2[i] + F(46732.0 / 5247) * k3[i] + F(49.0 / 176) * k4[i] +
+                            F(-5103.0 / 18656) * k5[i]));
+      tf[i] = F(t[i]);
+    }
+    deriv(tf, k6, c);
+#pragma unroll
+    for (int i = 0; i < 6; ++i) {
+      yn[i] = y[i] + S(hf * (F(35.0 / 384) * k1[i] + F(500.0 / 1113) * k3[i] + F(125.0 / 192) * k4[i] + F(-2187.0 / 6784) * k5[i] +
+                             F(11.0 / 84) * k6[i]));
+      tf[i] = F(yn[i]);
+    }
+    deriv(tf, k7, c);
   }
-  deriv(tf, k5, c);
-#pragma unroll
-  for (int i = 0; i < 6; ++i) {
-    t[i] = y[i] + S(hf * (F(9017.0 / 3168) * k1[i] + F(-355.0 / 33) * k2[i] + F(46732.0 / 5247) * k3[i] + F(49.0 / 176) * k4[i] +
-                          F(-5103.0 / 18656) * k5[i]));
-    tf[i] = F(t[i]);
-  }
-  deriv(tf, k6, c);
-#pragma unroll
-  for (int i = 0; i < 6; ++i) {
-    yn[i] = y[i] + S(hf * (F(35.0 / 384) * k1[i] + F(500.0 / 1113) * k3[i] + F(125.0 / 192) * k4[i] + F(-2187.0 / 6784) * k5[i] +
-                           F(11.0 / 84) * k6[i]));
-    tf[i] = F(yn[i]);
-  }
-  deriv(tf, k7, c);
-  F err = 0;
+  F err = F(0);
 #pragma unroll
   for (int i = 0; i < 6; ++i) {
     const F e = hf * (F(71.0 / 57600) * k1[i] - F(71.0 / 16695) * k3[i] + F(71.0 / 1920) * k4[i] - F(17253.0 / 339200) * k5[i] +
@@ -200,53 +230,59 @@ __device__ __forceinline__ F dp45_step(const Cn<F, M>& c, const S* y, S h, S* yn
 // O3 (refinement phase, notes/physics/33-dop853.md): one DOP853 step (Hairer, order 8) for the pure-double thin-disk/sky path. k1 = f(y), kend = f(yn)
 // (the same roles as DP45's k1/k7, so the cubic Hermite of the crossing search and the volume sampling are unchanged). Error: Hairer's combination of the
 // order-5 and order-3 estimators, err_i = h e5^2 / sqrt(e5^2 + 0.01 e3^2) / w_i, applied per component with the same weights as dp45_step, max norm.
-template <class M>
-__device__ double dop853_step(const Cn<double, M>& c, const double* y, double h, double* yn, double* k1, double* kend, double atol, double rtol, double atol_phi) {
+template <class S, class M>
+__device__ S dop853_step(const Cn<S, M>& c, const S* y, S h, S* yn, S* k1, S* kend, S atol, S rtol, S atol_phi) {
   using namespace dop853;
-  double K[kStages][6], t[6];
+  S K[kStages][6], t[6];
   deriv(y, K[0], c);
 #pragma unroll
   for (int s = 1; s < kStages; ++s) {
 #pragma unroll
     for (int i = 0; i < 6; ++i) {
-      double acc = 0;
+      S acc = S(0);
 #pragma unroll
-      for (int j = 0; j < s; ++j) if (A[s][j] != 0.0) acc += A[s][j] * K[j][i];
+      for (int j = 0; j < s; ++j) if (A[s][j] != 0.0) acc += S(A[s][j]) * K[j][i];
       t[i] = y[i] + h * acc;
     }
     deriv(t, K[s], c);
   }
 #pragma unroll
   for (int i = 0; i < 6; ++i) {
-    double acc = 0;
+    S acc = S(0);
 #pragma unroll
-    for (int j = 0; j < kStages; ++j) if (B[j] != 0.0) acc += B[j] * K[j][i];
+    for (int j = 0; j < kStages; ++j) if (B[j] != 0.0) acc += S(B[j]) * K[j][i];
     yn[i] = y[i] + h * acc;
   }
   deriv(yn, kend, c);
-  double err = 0;
+  S err = S(0);
 #pragma unroll
   for (int i = 0; i < 6; ++i) {
-    double e5 = E5[kStages] * kend[i], e3 = E3[kStages] * kend[i];
+    S e5 = S(E5[kStages]) * kend[i], e3 = S(E3[kStages]) * kend[i];
 #pragma unroll
-    for (int j = 0; j < kStages; ++j) { if (E5[j] != 0.0) e5 += E5[j] * K[j][i]; if (E3[j] != 0.0) e3 += E3[j] * K[j][i]; }
-    const double ym = fmax(fabs(y[i]), fabs(yn[i]));
-    const double w = i == 5 ? 1e-30 + 0.05 * ym : (i == 4 ? atol_phi : atol) + rtol * ym;
-    const double den = sqrt(e5 * e5 + 0.01 * e3 * e3);
-    if (den > 0.0) err = fmax(err, fabs(h) * e5 * e5 / den / w);
+    for (int j = 0; j < kStages; ++j) { if (E5[j] != 0.0) e5 += S(E5[j]) * K[j][i]; if (E3[j] != 0.0) e3 += S(E3[j]) * K[j][i]; }
+    const S ym = fmax(fabs(y[i]), fabs(yn[i]));
+    const S w = i == 5 ? S(1e-30) + S(0.05) * ym : (i == 4 ? atol_phi : atol) + rtol * ym;
+    const S den = sqrt(e5 * e5 + S(0.01) * e3 * e3);
+    if (den > S(0.0)) err = fmax(err, fabs(h) * e5 * e5 / den / w);
     k1[i] = K[0][i];
   }
   return err;
 }
-__device__ __forceinline__ double step_factor8(double err) {  // order 8: err^(-1/8), Hairer's limits [1/3, 6]
-  if (err <= 0.0) return 6.0;
-  return fmin(6.0, fmax(1.0 / 3.0, 0.9 * pow(err, -0.125)));
+template <class S>
+__device__ __forceinline__ S step_factor8(S err) {  // order 8: err^(-1/8), Hairer's limits [1/3, 6]
+  if (err <= S(0.0)) return S(6.0);
+  return fmin(S(6.0), fmax(S(1.0 / 3.0), S(0.9) * pow(err, S(-0.125))));
 }
 
 template <class T>
 __device__ __forceinline__ T step_factor(T err) {
-  if (err <= T(0)) return T(5);
-  return fmin(T(5), fmax(T(0.2), T(0.9) * pow(err, T(-0.2))));
+  if constexpr (std::is_same<T, float>::value) {
+    if (err <= 0.f) return 5.f;
+    return fminf(5.f, fmaxf(0.2f, 0.9f * powf(err, -0.2f)));
+  } else {
+    if (err <= T(0)) return T(5);
+    return fmin(T(5), fmax(T(0.2), T(0.9) * pow(err, T(-0.2))));
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -271,9 +307,9 @@ __device__ __forceinline__ void gl8(int k, T& x, T& w) {  // Gauss-Legendre node
   x = T(k < 4 ? -xs[i] : xs[i]); w = T(ws[i]);
 }
 template <class S, class F, class M>
-__device__ void escape_tail(const Cn<S, M>& c, S* y, F at, F rt, F atp) {
+__device__ __noinline__ void escape_tail(const Cn<S, M>& c, S* y, F at, F rt, F atp) {
   const S ut = S(1) / y[0];
-  S Tm = 0, Phr = 0;
+  S Tm = S(0), Phr = S(0);
 #pragma unroll
   for (int k = 0; k < 8; ++k) {
     S x, w;
@@ -295,7 +331,7 @@ __device__ void escape_tail(const Cn<S, M>& c, S* y, F at, F rt, F atp) {
     d[3] = S(-2) * z[0] * z[1];
   };
   S z[4] = {y[2], y[3], y[4], y[5]};
-  S tau = 0, h = Tm;
+  S tau = S(0), h = Tm;
   for (int it = 0; it < 4000 && tau < Tm; ++it) {
     if (z[3] < S(0.2)) {
       const S curv = fabs(S(2) * Mf(z[0], z[3], c) + z[0] * dMf(z[0], c));
@@ -316,7 +352,7 @@ __device__ void escape_tail(const Cn<S, M>& c, S* y, F at, F rt, F atp) {
     f(t, k6);
     for (int i = 0; i < 4; ++i) zn[i] = z[i] + h * (S(35.0 / 384) * k1[i] + S(500.0 / 1113) * k3[i] + S(125.0 / 192) * k4[i] + S(-2187.0 / 6784) * k5[i] + S(11.0 / 84) * k6[i]);
     f(zn, k7);
-    S err = 0;
+    S err = S(0);
     for (int i = 0; i < 4; ++i) {
       const S e = h * (S(71.0 / 57600) * k1[i] - S(71.0 / 16695) * k3[i] + S(71.0 / 1920) * k4[i] - S(17253.0 / 339200) * k5[i] + S(22.0 / 525) * k6[i] - S(1.0 / 40) * k7[i]);
       const S ym = fmax(fabs(z[i]), fabs(zn[i]));
@@ -383,6 +419,7 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
   S h = S(0.02 / r0);
   const F at = F(atol), rt = F(rtol), atp = F(atol_phi);
   const bool disk_on = disk_rout > 0;
+  const S drin = S(disk_rin), drout = S(disk_rout);
   const bool tail_on = r_tail > 0.0 && lam == 0.0;  // O6: the double comparisons once, not in every step
   const S rtail_s = S(r_tail);
   int nan_rej = 0;
@@ -410,14 +447,14 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
     if constexpr (M::kind == 2 || M::kind == -1) { if (lam > 0.0 && y[1] > S(0)) h = fmin(h, S(0.5) * (S(r_c) - y[0]) / y[1]); }
     S yn[6];
     F k1[6], k7[6];
-    // O3: DOP853 only where it pays (pure double, no volume: the volume sampling relies on short Hermite segments); integ = 1 selects it
+    // O3: DOP853 only where it pays (pure double, no volume: K[12][6] in df64 overflows the 255-register limit and spills to local memory)
     constexpr bool kCan853 = std::is_same<S, double>::value && std::is_same<F, double>::value && !Vol::kActive;
     bool use853 = false;
     F err;
     if constexpr (kCan853) {
       use853 = integ == 1;
       // calibration: DOP853 at tol/10 is no worse than DP45 at tol in every quantile (max, p99, median of the sky direction and of disk r/phi), and faster
-      if (use853) err = dop853_step<M>(c, y, h, yn, k1, k7, 0.1 * at, 0.1 * rt, 0.1 * atp);
+      if (use853) err = dop853_step<S, M>(c, y, h, yn, k1, k7, S(0.1) * S(at), S(0.1) * S(rt), S(0.1) * S(atp));
       else err = dp45_step<S, F>(c, y, h, yn, k1, k7, at, rt, atp);
     } else {
       err = dp45_step<S, F>(c, y, h, yn, k1, k7, at, rt, atp);
@@ -425,7 +462,7 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
     if (err > F(1) || !isfinite(err)) {  // v2.7: a NaN/inf error (repulsive core of naked KN, extremes) is NOT accepted as good: it is rejected and, if it persists, the ray ends (absorbed)
       ++out.rejects;
       if (!isfinite(err) && ++nan_rej > 40) { out.fate = 1; return; }
-      if constexpr (kCan853) { if (use853) { h *= isfinite(err) ? step_factor8(err) : 1.0 / 3.0; continue; } }
+      if constexpr (kCan853) { if (use853) { h *= isfinite(err) ? step_factor8(err) : S(1.0 / 3.0); continue; } }
       h *= S(step_factor(err)); continue;
     }
     ++out.steps;
@@ -448,33 +485,33 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
     }
 
     if (!Vol::kActive && disk_on && !out.disk_hit && (y[2] > S(0)) != (yn[2] > S(0))) {
-      S lo = 0, hi = 1;
+      S lo = S(0), hi = S(1);
       const bool pos0 = y[2] > S(0);
       const int iters = sizeof(S) == 8 ? 60 : 28;
       for (int it = 0; it < iters; ++it) {
         const S m = S(0.5) * (lo + hi);
         const S s = m, s2 = s * s, s3 = s2 * s;
-        const S v = (S(2) * s3 - S(3) * s2 + S(1)) * y[2] + (s3 - S(2) * s2 + s) * h * k1[2] + (S(-2) * s3 + S(3) * s2) * yn[2] +
-                    (s3 - s2) * h * k7[2];
+        const S v = (S(2) * s3 - S(3) * s2 + S(1)) * y[2] + (s3 - S(2) * s2 + s) * h * S(k1[2]) + (S(-2) * s3 + S(3) * s2) * yn[2] +
+                    (s3 - s2) * h * S(k7[2]);
         ((v > S(0)) == pos0 ? lo : hi) = m;
       }
       const S s = S(0.5) * (lo + hi), s2 = s * s, s3 = s2 * s;
       const S h00 = S(2) * s3 - S(3) * s2 + S(1), h10 = s3 - S(2) * s2 + s, h01 = S(-2) * s3 + S(3) * s2, h11 = s3 - s2;
-      S rc = h00 * y[0] + h10 * h * k1[0] + h01 * yn[0] + h11 * h * k7[0];
-      S pc = h00 * y[4] + h10 * h * k1[4] + h01 * yn[4] + h11 * h * k7[4];
+      S rc = h00 * y[0] + h10 * h * S(k1[0]) + h01 * yn[0] + h11 * h * S(k7[0]);
+      S pc = h00 * y[4] + h10 * h * S(k1[4]) + h01 * yn[4] + h11 * h * S(k7[4]);
       if constexpr (kCan853) {
         // O3: with DOP853 steps the cubic Hermite (O(h^4)) would limit the crossing; one Newton correction with real sub-steps from y:
         // z = step(y, s h), s -= mu(z) / (h dmu/dtau(z)), then the final sub-step gives r and phi at mu = 0 to the integrator's accuracy
         if (use853) {
-          double z[6], d1[6], d2[6], sn = double(s);
-          dop853_step<M>(c, y, sn * h, z, d1, d2, 0.1 * at, 0.1 * rt, 0.1 * atp);
-          if (z[3] != 0.0) sn -= z[2] / (h * z[3]);
-          sn = fmin(1.0, fmax(0.0, sn));
-          dop853_step<M>(c, y, sn * h, z, d1, d2, 0.1 * at, 0.1 * rt, 0.1 * atp);
+          S z[6], d1[6], d2[6], sn = s;
+          dop853_step<S, M>(c, y, sn * h, z, d1, d2, S(0.1) * S(at), S(0.1) * S(rt), S(0.1) * S(atp));
+          if (z[3] != S(0.0)) sn -= z[2] / (h * z[3]);
+          sn = fmin(S(1.0), fmax(S(0.0), sn));
+          dop853_step<S, M>(c, y, sn * h, z, d1, d2, S(0.1) * S(at), S(0.1) * S(rt), S(0.1) * S(atp));
           rc = z[0]; pc = z[4];
         }
       }
-      if (rc > S(disk_rin) && rc < S(disk_rout) && skipped++ >= skip) {
+      if (rc > drin && rc < drout && skipped++ >= skip) {
         out.disk_hit = 1; out.disk_r = double(rc); out.disk_phi = double(pc); out.vr = double(yn[1]);
         out.fate = 1;
         return;
@@ -483,7 +520,7 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
     if constexpr (Vol::kActive) {
       auto hm = [&](int i, S s) {  // cubic Hermite of y[i] over the step (value and derivative at the ends)
         const S s2 = s * s, s3 = s2 * s;
-        return (S(2) * s3 - S(3) * s2 + S(1)) * y[i] + (s3 - S(2) * s2 + s) * h * k1[i] + (S(-2) * s3 + S(3) * s2) * yn[i] + (s3 - s2) * h * k7[i];
+        return (S(2) * s3 - S(3) * s2 + S(1)) * y[i] + (s3 - S(2) * s2 + s) * h * S(k1[i]) + (S(-2) * s3 + S(3) * s2) * yn[i] + (s3 - s2) * h * S(k7[i]);
       };
       const float lim = 4.0f * vol->sigma(float(y[0]));
       const float mmid = float(hm(2, S(0.5)));
@@ -520,19 +557,19 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
     // The crossing of r = r_far_eff is found on the cubic Hermite of the step (and, with DOP853, refined by a Newton correction with real sub-steps).
     if constexpr (M::kind == 2 || M::kind == -1) {  // only SdS (and the run-time generic path) can have Lambda > 0
       if (lam > 0.0 && yn[0] > rfar && yn[1] > S(0) && y[0] <= rfar) {
-        auto hm = [&](int i, S s) { const S s2 = s * s, s3 = s2 * s; return (S(2) * s3 - S(3) * s2 + S(1)) * y[i] + (s3 - S(2) * s2 + s) * h * k1[i] + (S(-2) * s3 + S(3) * s2) * yn[i] + (s3 - s2) * h * k7[i]; };
-        S lo = 0, hi = 1;
+        auto hm = [&](int i, S s) { const S s2 = s * s, s3 = s2 * s; return (S(2) * s3 - S(3) * s2 + S(1)) * y[i] + (s3 - S(2) * s2 + s) * h * S(k1[i]) + (S(-2) * s3 + S(3) * s2) * yn[i] + (s3 - s2) * h * S(k7[i]); };
+        S lo = S(0), hi = S(1);
         for (int it = 0; it < (sizeof(S) == 8 ? 60 : 28); ++it) { const S m = S(0.5) * (lo + hi); (hm(0, m) < rfar ? lo : hi) = m; }
         const S s = S(0.5) * (lo + hi);
         double mu_x = double(hm(2, s)), ph_x = double(hm(4, s));
         if constexpr (kCan853) {
           if (use853) {
-            double z[6], d1[6], d2[6], sn = double(s);
-            dop853_step<M>(c, y, sn * h, z, d1, d2, 0.1 * at, 0.1 * rt, 0.1 * atp);
-            if (z[1] != 0.0) sn -= (z[0] - double(rfar)) / (h * z[1]);
-            sn = fmin(1.0, fmax(0.0, sn));
-            dop853_step<M>(c, y, sn * h, z, d1, d2, 0.1 * at, 0.1 * rt, 0.1 * atp);
-            mu_x = z[2]; ph_x = z[4];
+            S z[6], d1[6], d2[6], sn = s;
+            dop853_step<S, M>(c, y, sn * h, z, d1, d2, S(0.1) * S(at), S(0.1) * S(rt), S(0.1) * S(atp));
+            if (z[1] != S(0.0)) sn -= (z[0] - rfar) / (h * z[1]);
+            sn = fmin(S(1.0), fmax(S(0.0), sn));
+            dop853_step<S, M>(c, y, sn * h, z, d1, d2, S(0.1) * S(at), S(0.1) * S(rt), S(0.1) * S(atp));
+            mu_x = double(z[2]); ph_x = double(z[4]);
           }
         }
         out.fate = 0;
@@ -564,7 +601,7 @@ __device__ void trace(double a, double r0, double theta0, double nr, double nth,
     // step that meets the tolerance shrinks like 1/r (measured: h r ~ 0.19 at tol 2e-5). The error-based factor alone always lags one step behind: in float every
     // second attempt was rejected (34 % of all attempts). Scaling the proposal by r_prev/r keeps h r instead of h. Acceptance (err <= 1) is unchanged. At tight
     // tolerances the shrink per step is small and the plain controller keeps up (double: 1.7 % rejections; the scaling would cost +2.6 % steps), hence rtol >= 1e-6.
-    if constexpr (kCan853) { if (use853) { h *= step_factor8(err); if (y[1] > S(0)) h *= fmin(1.0, r_prev / y[0]); continue; } }  // O2 scaling: order-8 steps are long, the 1/r shrink matters at any tolerance
+    if constexpr (kCan853) { if (use853) { h *= step_factor8(err); if (y[1] > S(0)) h *= fmin(S(1.0), r_prev / y[0]); continue; } }  // O2 scaling: order-8 steps are long, the 1/r shrink matters at any tolerance
     h *= S(step_factor(err));
     if (y[1] > S(0) && rt >= F(1e-6)) h *= fmin(S(1), r_prev / y[0]);
   }

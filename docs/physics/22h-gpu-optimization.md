@@ -6,7 +6,7 @@ status: done
 # v2.2h — Kernel optimisation (integration of the `v06b-opt-lab` lab)
 
 ## Origin
-Another agent wrote a fork (`apps/v06b-opt-lab`, 2389 lines, without editing existing files) with optimisations for the RTX 5080 (sm_120). I reproduced its numbers and **integrated only what was justified, in `render.cu`**, without duplicating versions. The fork was not committed and was deleted on 2026-11-13 at André's request (everything of interest is in `render.cu`).
+Another agent wrote a fork (`apps/v06b-opt-lab`, 2389 lines, without editing existing files) with optimisations for the RTX 5080 (sm_120). I reproduced its numbers and **integrated only what was justified, in `render.cu`**, without duplicating versions. The fork was not committed and was deleted on 2026-11-13 at the author's request (everything of interest is in `render.cu`).
 
 ## What the fork said and what was confirmed
 Reproduced (they match its summary): thin 13.0→9.2 ms, GRMHD 700² 106→36.6 ms, etc. But its "baseline" is the fork itself with flags off, **slower than the real `render.cu`** (thin 13.0 against 10.5 ms; GRMHD 106 against 68 ms). Against our code the real gains are smaller.
@@ -34,7 +34,7 @@ What the fork had wrong or imprecise: the header of `kerr_opt.cuh` says FSAL is 
 | GRMHD MAD 1080p | 226.9 ms | 74.5 ms | 3.05× |
 | GRMHD MAD 720p (step 0.15 r) | 90.1 ms | 30.5 ms | 2.95× (≈33 fps) |
 
-For the interactive mode (André's question): **static GRMHD at 720p ≈ 33 fps, at 1080p ≈ 13 fps** with 1 sample per pixel. The cost of two snapshots with temporal interpolation is still missing.
+For the interactive mode (the author's question): **static GRMHD at 720p ≈ 33 fps, at 1080p ≈ 13 fps** with 1 sample per pixel. The cost of two snapshots with temporal interpolation is still missing.
 
 ## Verification
 - `ctest` 3/3 (includes the v0.7d golden md5: the double and thin-disk paths did not change).

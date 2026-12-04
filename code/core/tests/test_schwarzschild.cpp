@@ -15,7 +15,7 @@ TEST_CASE("weak-field deflection matches the series 4M/b + 15 pi/4 (M/b)^2 + 128
     const auto r = trace(b);
     REQUIRE(r.fate == Fate::Escaped);
     const double series = 4 / b + 15 * M_PI / 4 / (b * b) + 128.0 / 3.0 / (b * b * b);
-    CHECK(r.deflection == doctest::Approx(series).epsilon(2e-3));
+    CHECK(r.deflection == doctest::Approx(series).epsilon(2e-3).scale(0));
   }
 }
 

@@ -18,9 +18,10 @@ import sys
 from pathlib import Path
 
 import importlib
+import slowmotion as SM
 C = importlib.import_module(os.environ.get('BHS_CAMERA', 'camera'))
 S = importlib.import_module(os.environ.get('BHS_SEGMENTS', 'segments'))
-V4 = os.environ.get('BHS_SEGMENTS') == 'segments_v4'
+V4 = os.environ.get('BHS_SEGMENTS') in ('segments_v4', 'segments_v5', 'segments_v5_slow')
 GPU = 'v4_0-metric-api' if V4 else 'v3_1-kerr-cuda-ui'
 BW, BH = (3840, 2160) if V4 else (1920, 1080)   # v4: the GPU segments are rendered natively in 4K
 
@@ -67,7 +68,7 @@ def final_route_json(seg, start, dur_s):
             "lookat": {"target": "hole", "roll": 0}, "disk": disk}
 
 
-def render_segment(seg, start, total, last, work, draft, hdr=False):
+def render_segment(seg, start, total, last, work, draft, hdr=False, slow=False):
     out = work / seg.id
     out.mkdir(parents=True, exist_ok=True)
     meta_f = out / "meta.json"
@@ -114,12 +115,12 @@ def render_segment(seg, start, total, last, work, draft, hdr=False):
                 i0 = min(int(u), d1 - 1); fr = u - i0
                 if V4:  # v4.0 time interpolation between snapshots i0 and i0 + 1 (pattern speed 0.2 Keplerian) instead of blending PNGs
                     run(base + ["--shot", f, "--grmhd", bgm / f"mad_{i0:05d}.bgm", "--grmhd-next", bgm / f"mad_{i0 + 1:05d}.bgm", "--grmhd-tau", f"{fr:.5f}", "--grmhd-dt", 2, "--grmhd-pattern", 0.2,
-                                "--disk-model", "grmhd", "--electrons", "rhigh", "--rhigh", 20, "--munit", 8.589e24, "--emission", "leung"])
+                                "--disk-model", "grmhd", "--electrons", "rhigh", "--rhigh", 5, "--munit", 8.589e24, "--emission", "leung"])
                     continue
                 imgs = []
                 for di in (i0, i0 + 1):
                     tmp = out / f"tmp_{k:05d}_{di}.png"
-                    run(base + ["--shot", tmp, "--grmhd", bgm / f"mad_{di:05d}.bgm", "--disk-model", "grmhd", "--electrons", "rhigh", "--rhigh", 20, "--munit", 8.589e24 if V4 else 7.361e24, "--emission", "leung"])
+                    run(base + ["--shot", tmp, "--grmhd", bgm / f"mad_{di:05d}.bgm", "--disk-model", "grmhd", "--electrons", "rhigh", "--rhigh", 5, "--munit", 8.589e24 if V4 else 7.361e24, "--emission", "leung"])
                     imgs.append(np.asarray(Image.open(tmp).convert("RGB")).astype(np.float64))
                     tmp.unlink()
                 Image.fromarray(np.round((1 - fr) * imgs[0] + fr * imgs[1]).astype(np.uint8)).save(f)
@@ -179,11 +180,119 @@ def render_segment(seg, start, total, last, work, draft, hdr=False):
                 if not seg.args["sky"]:
                     cmd.append("--nosky")
                 run(cmd)
+    elif seg.tool == "clip2":  # video 2: one process per frame; the frame coordinate is x = k / (dur FPS) (the overlap frames continue past 1)
+        import shutil
+        import debris_clip as DC
+        import wh_orbit_clip as WC
+        kind = seg.args["kind"]
+        exe = BIN / GPU / GPU
+        if kind == "card":
+            if not (out / f"frame_{n - 1:05d}.png").exists():
+                run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=black:s={W}x{H}:r={S.FPS}", "-frames:v", n, out / "frame_%05d.png"])
+        else:
+            cache = out / "bgm"
+            def convert(dump):
+                f = cache / f"d_{dump:05d}.bgm"
+                if not f.exists():
+                    cache.mkdir(exist_ok=True)
+                    run(["nice", "-n", "10", "uv", "run", "--with", "h5py", "--with", "numpy", "python", "-I", CODE / "tools" / "convert_athenak.py",
+                         Path(_BHS_DATA) / seg.args.get("run", "athenak/run_tilt15") / "bin" / f"torus.mhd_w_bcc.{dump:05d}.bin", f, "--a", 0.9375])
+                    for old in cache.glob("d_*.bgm"):
+                        if old != f and int(old.stem[2:]) < dump - 1:
+                            old.unlink()
+                return f
+            radio = ["--nosky", "--electrons", "rhigh", "--rhigh", 5, "--emission", "dexter", "--theta-e-min", 0, "--grmhd-sigma-cut", 1, "--grmhd-rcap", 100, "--mbh", 4.3e6, "--munit", 1.43335e20, "--disk-model", "grmhd"]
+            if kind == "interstellar3d":
+                import math
+                smp = 2 if draft else 8
+                batch_lines = []
+                for k in range(n):
+                    f = out / f"frame_{k:05d}.png"
+                    if f.exists():
+                        continue
+                    x = k / (seg.dur * S.FPS)
+                    if slow:
+                        phi, theta, dist, t_disk = SM.interstellar(k / S.FPS, seg.dur)
+                    else:
+                        phi = 65.0 * x
+                        theta = 83.0 - 5.0 * (0.5 - 0.5 * math.cos(math.pi * min(1.0, x)))
+                        dist = 48.0 - 5.0 * math.sin(math.pi * min(1.0, x))
+                        t_disk = 20.0 * x
+                    args = [
+                        "--nohud", "--runs", "1", "--w", str(W), "--h", str(H),
+                        "--prec", "float", "--adaptive", "--samples", str(smp),
+                        "--preset", "interstellar3d",  # the look: one definition, in presets.hpp (shared with the app)
+                        "--theta", f"{theta:.4f}", "--phi", f"{phi:.4f}", "--dist", f"{dist:.4f}",
+                        "--time", f"{t_disk:.4f}",
+                        "--shot", str(f),
+                    ]
+                    batch_lines.append(" ".join(args))
+                if batch_lines:
+                    bp = out / "batch_interstellar3d.txt"
+                    bp.write_text("\n".join(batch_lines) + "\n")
+                    run([exe, "--batch", str(bp)])
+                    bp.unlink(missing_ok=True)
+                shutil.rmtree(cache, ignore_errors=True)
+                return
+            for k in range(n):
+                f = out / f"frame_{k:05d}.png"
+                if f.exists():
+                    continue
+                x = k / (seg.dur * S.FPS)
+                smp = 2 if draft else (24 if kind in ("sane", "lt") else 6)
+                common = ["--nohud", "--runs", 1, "--w", W, "--h", H, "--prec", "float", "--samples", smp, "--shot", f]
+                if kind == "debris":
+                    name, secs, cap, t0, t1, p0, p1, extra = DC.CLIPS[seg.args["clip"]]
+                    if slow:
+                        phi_v, t_v = SM.debris(seg.args["clip"], k / S.FPS)
+                    else:
+                        phi_v, t_v = p0 + (p1 - p0) * x, t0 + (t1 - t0) * x
+                    if seg.args["clip"] == 1:  # tidal stream: gridless (no binning blocks), 3x the particles (400 000 was 2 min per frame: the cost grows with the particles per cell), brightness per particle scaled to match
+                        ex = " ".join(map(str, extra)).replace("--debris-n 40000", "--debris-n 120000").replace("--debris-gain 2.25e-3", "--debris-gain 7.5e-4").split()
+                        run([exe, *common, "--adaptive", "--phi", f"{phi_v:.4f}", "--debris-time", f"{t_v:.3f}", "--debris-gridless", "--debris-radius", 0.15, *ex])
+                    else:
+                        run([exe, *common, "--phi", f"{phi_v:.4f}", "--debris-time", f"{t_v:.3f}", "--debris-grid", "192,64,512", *extra])
+                elif kind == "debdisk":  # gridless disk of 1e6 test particles on circular geodesics, slow evolution
+                    run([exe, *common, "--adaptive", "--a", 0.9375, "--theta", 72, "--dist", 60, "--fov", 40, "--phi", 25, "--disk-model", "debris", "--nosky", "--debris", "ring",
+                         "--debris-n", 1000000, "--debris-r", "6,22", "--debris-incl", 1, "--debris-gain", "4e-7", "--sph-range", "-6,-2",
+                         "--debris-time", f"{SM.debdisk_time(k / S.FPS) if slow else 400 * x:.3f}", "--debris-gridless", "--debris-radius", 0.05])
+                elif kind == "wh":
+                    name, secs, cap, tau1, extra = WC.CLIPS[seg.args["clip"]]
+                    run([exe, *common, "--wormhole", "interstellar", "--theta", 90, "--phi", 0, "--fov", 70, "--sky2", os.path.join(_BHS_ROOT, "assets/sky/wise/wise_8k.exr"),
+                         "--exposure", 2, "--sky-exposure", 3, "--wh-tau", f"{SM.wh_tau(k / S.FPS) if slow else tau1 * x:.4f}", *extra])
+                elif kind == "lt":  # tilted SANE, i = 70 deg; normal: one frame per dump from dump 12 (earlier dumps are black); slow: interpolated at 2 M per second
+                    view = [*radio, "--dist", 150, "--fov", 15, "--theta", 70, "--adaptive"]
+                    if slow:
+                        i0, frac = SM.lt_dump(k / S.FPS)
+                        g0, g1 = convert(i0), convert(i0 + 1)
+                        run([exe, *common, "--grmhd", g0, "--grmhd-next", g1, "--grmhd-tau", f"{frac:.5f}", "--grmhd-dt", 20, "--grmhd-pattern", 0.2, *view])
+                    else:
+                        run([exe, *common, "--grmhd", convert(12 + k), *view])
+                elif kind == "sane":  # own SANE, dumps from 300 interpolated (pattern 0.2), Sgr A* scale, i = 70 deg
+                    if slow:
+                        i0, frac = SM.sane_dump(k / S.FPS)
+                    else:
+                        u = 300 + 30 * x
+                        i0 = min(int(u), 499)
+                        frac = u - i0
+                    g0, g1 = convert(i0), convert(i0 + 1)
+                    run([exe, *common, "--grmhd", g0, "--grmhd-next", g1, "--grmhd-tau", f"{frac:.5f}", "--grmhd-dt", 20, "--grmhd-pattern", 0.2, *radio, "--dist", 150, "--fov", 15, "--theta", 70, "--adaptive"])
+                elif kind == "fly":  # scripted free fly: approach 3 s, then circle the hole at about 9 M with the view locked on it
+                    fly_p = SM.FLY_PATH if slow else "3:1,0,0.1,0,0,0;12:-0.1,1,0.1,0,0,0"
+                    run([exe, *common, "--a", 0.94, "--theta", 60, "--dist", 45, "--fov", 70, "--profile", "nt", "--cinematic",
+                         "--fly", fly_p, "--fly-face", "--fly-t", f"{k / S.FPS:.5f}", *(["--time", f"{SM.fly_disk_time(k / S.FPS):.4f}"] if slow else [])])
+            shutil.rmtree(cache, ignore_errors=True)
     else:  # route / final
         mov = out / "seg.mov"
         if mov.exists():
             return
-        js = route_json(seg, start, total, n / S.FPS, cam, draft) if seg.tool == "route" else final_route_json(seg, start, n / S.FPS)
+        if seg.args.get("kind") == "truescale":  # video 2: log descent from 500 M to 2.5 M, constant visual rotation; the HUD text is burnt in by assemble.py (sendcmd)
+            import truescale as TS
+            js = {"name": seg.id, "fps": S.FPS, "seconds": n / S.FPS, "ease": "linear", "spin": TS.A, "fov": 60.0, "exposure": 3,
+                  "ship": {"camera_path": True, "timescale": 1, "waypoints": TS.waypoints(n / S.FPS, seg.dur, deg_per_s=SM.TRUESCALE_DEG_PER_S if slow else 30.0)}, "disk": {}}
+            TS.sendcmd(n, S.FPS, seg.dur, path=out / "hud.cmd")
+        else:
+            js = route_json(seg, start, total, n / S.FPS, cam, draft) if seg.tool == "route" else final_route_json(seg, start, n / S.FPS)
         (out / "route.json").write_text(json.dumps(js, indent=1))
         w, h = (seg.args.get("w", BW) // div, seg.args.get("h", BH) // div)
         cmd = [BIN / GPU / GPU, "--route", out / "route.json", "--route-out", mov, "--codec", "prores", "--workdir", out / "chunks", "--resume",
@@ -206,7 +315,10 @@ def main():
     ap.add_argument("--workdir", default=str(DEFAULT_WORK))
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--hdr", action="store_true", help="GPU segments (route/final) in HDR10 (PQ BT.2020); use with its own --workdir")
+    ap.add_argument("--slow", action="store_true", help="Slow version: the speeds of slowmotion.py; use with BHS_SEGMENTS=segments_v5_slow")
     a = ap.parse_args()
+    if a.slow != (os.environ.get("BHS_SEGMENTS") == "segments_v5_slow"):
+        sys.exit("--slow and BHS_SEGMENTS=segments_v5_slow go together (longer clips, captions with the slow numbers)")
     starts, total = S.starts()
     if a.list:
         for s in S.SEGMENTS:
@@ -218,7 +330,7 @@ def main():
     for i, s in enumerate(S.SEGMENTS):
         if only and s.id not in only:
             continue
-        render_segment(s, starts[s.id], total, i == len(S.SEGMENTS) - 1, work, a.draft, a.hdr)
+        render_segment(s, starts[s.id], total, i == len(S.SEGMENTS) - 1, work, a.draft, a.hdr, a.slow)
 
 
 if __name__ == "__main__":

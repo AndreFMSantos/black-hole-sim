@@ -20,7 +20,7 @@ TEST_CASE("turb: fbm is deterministic, bounded in [-1, 1] and roughly zero-mean 
     s += v; s2 += v * v;
   }
   CHECK(std::abs(s / n) < 0.01);
-  CHECK(s2 / n == doctest::Approx(turb::kVar).epsilon(0.03));
+  CHECK(s2 / n == doctest::Approx(turb::kVar).epsilon(0.03).scale(0));
 }
 
 TEST_CASE("turb: amp = 0 gives exactly factor 1 (v0.9b unchanged)") {

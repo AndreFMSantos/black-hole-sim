@@ -7,6 +7,8 @@ extern const unsigned int bhs_ui_font_size;
 #include "camera_limits.hpp"
 #include "combos.hpp"
 #include "presets.hpp"
+#include <bhs/resolution.hpp>
+#include <bhs/units.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -97,6 +99,15 @@ static const Scenario kScenarios[] = {
        radio_common(s); auto& p = s.p; p.model = 2; p.electrons = 1; p.rhigh = 160; p.munit = 5.003e17;  /* 2.401 Jy, 2026-11-18 (EHT convention) */ p.emission = 1; p.mbh = 4.14e6; s.cam = {30, 0, 150};
        s.grmhd = bhs_data("/athenak/run_d/bgm_hi/mad_00350.bgm");
      }},
+    {"Own GRMHD SANE as Sgr A* (a = 0.9375, i = 17 deg)", "v4.0 views", Badge::ModelDependent, "Our own AthenaK SANE run (weak flux, no saturation: phi/sqrt(mdot) 1.7), snapshot t = 8000 M, R_high = 20, sigma cut 1, M = 4.3e6 Msun at 8178 pc, calibrated to 2.4 Jy at 230 GHz (EHT electron convention). One snapshot: the calibration is for this dump. Needs the .bgm file (see the README).",
+     [](Setup& s) {
+       radio_common(s); auto& p = s.p; p.model = 2; p.electrons = 1; p.rhigh = 20; p.munit = 1.43335e20; p.emission = 0; p.theta_e_min = 0.0; p.grmhd_sigma_cut = 1.0; p.grmhd_rcap = 100; p.mbh = 4.3e6; s.cam = {17, 0, 150};
+       s.grmhd = bhs_data("/bgm/SANE_own_a+0.94_t8000.bgm");
+     }},
+    {"Wormhole: curved entry, crosses the throat", "v4.0 views", Badge::Hypothetical, "A free-fall geodesic of the Ellis-like wormhole that is not aimed at the centre: the ship starts at l = 12 rho with beta = -0.6 and a small tangential velocity, so the path bends, crosses the throat off-centre and ends under the other sky. The camera looks along the velocity (aberration included). E and L are conserved.",
+     [](Setup& s) { s.p.wormhole = true; s.p.wh_ellis = false; s.p.wh_rho = 1; s.p.wh_a = 0.005; s.p.wh_M = 0.05 / 1.42953; s.p.wh_lc = 12; s.p.nodisk = true; s.p.fov_deg = 70; s.cam = {90, 0, 12}; s.wh_orbit = true; s.wh_orbit_v[0] = 12; s.wh_orbit_v[1] = -0.6f; s.wh_orbit_v[2] = 0.04f; }},
+    {"Wormhole: curved entry, bounces back", "v4.0 views", Badge::Hypothetical, "Same start, but with more angular momentum (beta_perp = 0.2): E^2 - 1 < L^2/rho^2, so the ship never reaches the throat. It turns at a minimum |l| and goes back out, always on the same side.",
+     [](Setup& s) { s.p.wormhole = true; s.p.wh_ellis = false; s.p.wh_rho = 1; s.p.wh_a = 0.005; s.p.wh_M = 0.05 / 1.42953; s.p.wh_lc = 12; s.p.nodisk = true; s.p.fov_deg = 70; s.cam = {90, 0, 12}; s.wh_orbit = true; s.wh_orbit_v[0] = 12; s.wh_orbit_v[1] = -0.6f; s.wh_orbit_v[2] = 0.2f; }},
     {"Cinematic disk: filaments, spiral arms, rings", "v2.4 - v2.6", Badge::Aesthetic, "ARTISTIC: Novikov-Thorne disk with filamentary texture, a two-arm spiral pattern and rings, all sheared by the Kerr Omega(r). The patterns are not physics; the temperature, redshift and lensing underneath are.",
      [](Setup& s) { s.p.a = 0.9; s.p.nt = true; s.p.tex_amp = 0.6; s.p.arm_amp = 0.35; s.p.ring_amp = 0.25; s.cam = {80, 0, 40}; s.cinematic = true; }},
     {"Spherical inflow (Narayan et al. 2019)", "v4.0 views", Badge::ModelDependent, "Toy model: optically thin gas falling freely from infinity, emissivity j ~ r^-alpha chosen by hand (bolometric, false colour). The shadow is the classic result of the paper.",
@@ -107,6 +118,36 @@ static const Scenario kScenarios[] = {
      [](Setup& s) { s.p.a = 0.9; s.p.nodisk = false; s.p.model = 0; s.p.hr = 0; s.p.nt = false; s.p.lp_h = 6.0; s.p.lp_async = true; s.p.lp_lo = -4.0; s.p.lp_hi = 1.0; s.p.lp_plunge = true; s.p.rout = 30.0; s.p.fov_deg = 40; s.cam = {70, 0, 70}; }},
     {"Interstellar look (the film's choices)", "v4.0", Badge::Aesthetic, "ARTISTIC, science-fiction look after Gargantua (James et al. 2015): a = 0.6, no frequency shift (neither Doppler nor gravitational), gold-to-orange disk fading with radius, fine azimuthal filaments, soft rim, film-like colour and flare. Lensing is exact; the disk itself is NOT the film's (the paper's is a flat 4500 K disk) nor physical. The realistic counterpart is the Novikov-Thorne scenario.",
      [](Setup& s) { kcuda::apply_preset_interstellar(s.p); s.cinematic = true; s.cam = {82, 0, 40}; s.p.fov_deg = 30; }},
+    {"Cinematic disk 2.0 (crisp rim, dust lanes, spiral)", "v4.0", Badge::Aesthetic, "ARTISTIC: the Interstellar look with a crisper rim (which also sharpens the lensed image of the disk's far side below the hole), rings with dark gaps as dust lanes and a two-arm spiral. The lensing, including the thin bright secondary image inside the shadow, is exact; the structure is not physics.",
+     [](Setup& s) { kcuda::apply_preset_cinematic2(s.p); s.cinematic = true; s.cam = {82, 0, 40}; s.p.fov_deg = 30; }},
+    {"Debris ring (test particles)", "v4.0 views", Badge::Aesthetic, "A ring of 20 000 test particles on exact Kerr geodesics (no pressure, no collisions), shown optically thin; the brightness is a free gain. Prograde: the side that moves toward you is brighter (Doppler beaming).",
+     [](Setup& s) { s.p.a = 0.9375; s.p.nodisk = false; s.p.model = 6; s.p.debris_kind = 0; s.p.debris_n = 20000; s.p.debris_rin = 8; s.p.debris_rout = 20; s.p.debris_incl = 2; s.p.debris_gain = 3e-4; s.p.debris_nr = 96; s.p.debris_nth = 48; s.p.debris_nph = 192;
+       s.p.sph_lo = -5; s.p.sph_hi = 1; s.p.fov_deg = 40; s.p.prec = kcuda::Precision::Float; s.p.tol = 2e-5; s.p.nt = false; s.cam = {60, 0, 60}; }},
+    {"Debris: a tidal stream falling in", "v4.0 views", Badge::Aesthetic, "Bound orbits that share one periapsis (the energy spread of a disrupted star), advancing in time: the stream falls past the hole, precesses and spreads. Gravity only: where gas would shock, these particles pass through each other.",
+     [](Setup& s) { s.p.a = 0.9; s.p.nodisk = false; s.p.model = 6; s.p.debris_kind = 1; s.p.debris_n = 8000; s.p.debris_rp = 10; s.p.debris_ra0 = 60; s.p.debris_ra1 = 200; s.p.debris_gain = 1.1e-2; s.p.debris_time = 0; s.p.debris_nr = 96; s.p.debris_nth = 48; s.p.debris_nph = 192;
+       s.p.sph_lo = -6; s.p.sph_hi = -1; s.p.fov_deg = 45; s.p.prec = kcuda::Precision::Float; s.p.tol = 2e-5; s.p.nt = false; s.cam = {50, 100, 300}; }},
+    {"Debris: a star cluster", "v4.0 views", Badge::Aesthetic, "Three thousand test particles on bound, eccentric orbits in every plane between 15 and 60 M: each precesses on its own geodesic (Lense-Thirring and periapsis advance). Gravity only.",
+     [](Setup& s) { s.p.a = 0.9375; s.p.nodisk = false; s.p.model = 6; s.p.debris_kind = 2; s.p.debris_n = 3000; s.p.debris_rin = 15; s.p.debris_rout = 60; s.p.debris_gain = 2e-4; s.p.debris_nr = 96; s.p.debris_nth = 64; s.p.debris_nph = 192;
+       s.p.sph_lo = -6; s.p.sph_hi = -1; s.p.fov_deg = 40; s.p.prec = kcuda::Precision::Float; s.p.tol = 2e-5; s.p.nt = false; s.cam = {70, 0, 150}; }},
+    {"Interstellar 3D (domain-warped filaments)", "v4.1 showcases", Badge::Aesthetic, "NEW REAL-TIME 3D DISK: 3D domain-warped Keplerian filaments + dark dust lanes, a = 0.6 (ARTISTIC). Filaments are renewed ring by ring (radial clocks). About 34 fps at 1080p on RTX 5080.",
+     [](Setup& s) {
+       kcuda::apply_preset_interstellar3d(s.p);  // presets.hpp: the same look as the video
+       s.p.prec = kcuda::Precision::Float; s.p.tol = 2e-5;
+       s.cinematic = true; s.cam = {81, 0, 44};
+     }},
+    {"Debris: OptiX 9.1 RT Cores (GPU orbits)", "v4.1 showcases", Badge::Aesthetic, "40 000 gridless 3D Gaussian particles integrated on GPU and traced with OptiX 9.1 custom-primitive BVH on RT Cores.",
+     [](Setup& s) {
+       auto& p = s.p; p.a = 0.9375; p.nodisk = false; p.model = 6; p.debris_kind = 0; p.debris_n = 40000;
+       p.debris_rin = 7; p.debris_rout = 22; p.debris_incl = 3; p.debris_gain = 3e-4;
+       p.debris_gridless = true; p.debris_rt = true; p.debris_radius = 0.16;
+       p.sph_lo = -5; p.sph_hi = 1; p.fov_deg = 38; p.prec = kcuda::Precision::Float; p.tol = 2e-5; p.nt = false; s.cam = {72, 0, 52};
+     }},
+    {"GRMHD: Polarized Stokes + EVPA (M87*)", "v4.1 showcases", Badge::ModelDependent, "Full 4-Stokes polarized radiative transfer (Walker-Penrose + Shcherbakov Faraday rotation/conversion) with live EVPA ticks.",
+     [](Setup& s) {
+       radio_common(s); auto& p = s.p; p.model = 2; p.electrons = 1; p.rhigh = 20; p.munit = 8.589e24; p.emission = 1;
+       p.polarized = true; p.pol_view = 0;
+       s.grmhd = bhs_data("/athenak/run_d/bgm_hi/mad_00350.bgm");
+     }},
 };
 static constexpr int kN = int(sizeof(kScenarios) / sizeof(kScenarios[0]));
 int scenario_count() { return kN; }
@@ -116,6 +157,7 @@ Setup make_setup(int i, const kcuda::Params& cur) {
   Setup s;
   s.p = kcuda::Params{};
   s.p.w = cur.w; s.p.h = cur.h; s.p.use_sky = cur.use_sky; s.p.prec = cur.prec; s.p.tol = cur.tol; s.p.samples = cur.samples; s.p.max_steps = cur.max_steps;
+  s.p.wavefront = cur.wavefront; s.p.adaptive = cur.adaptive;
   s.p.exposure = cur.exposure; s.p.sky_exposure = cur.sky_exposure;
   s.p.rin = -1;
   kScenarios[i].apply(s);
@@ -128,6 +170,7 @@ Badge classify(const kcuda::Params& p, bool cinematic, std::string& why) {
   if (p.charge > 0) { why = p.a * p.a + p.charge * p.charge >= 1 ? "Naked singularity: forbidden by cosmic censorship." : "Charge: neutralised in plasma; never observed."; return Badge::Hypothetical; }
   if (p.lambda > 0) { why = "Real Lambda is ~1e-30 in units of M^-2: this value is exaggerated so it can be seen."; return Badge::Hypothetical; }
   if (cinematic) { why = "Camera effects (bloom, glare, grain): a visual choice."; return Badge::Aesthetic; }
+  if (p.model == 6) { why = "Debris: test particles on exact Kerr geodesics, but no gas physics (no pressure, no collisions) and the brightness is a free gain."; return Badge::Aesthetic; }
   if (p.model == 2) { why = "GRMHD: physical dynamics, but electron T (R_high), M_unit and calibration are model choices."; return Badge::ModelDependent; }
   if (p.model == 5) { why = "Dual-cone jet walls (Papoutsis et al. 2023): toy model of emission on the jet walls near the hole; not a full outflowing jet."; return Badge::ModelDependent; }
   if (p.model == 4) { why = "Spherical inflow (Narayan et al. 2019): toy model, optically thin, emissivity profile chosen (r^-alpha)."; return Badge::ModelDependent; }
@@ -144,20 +187,124 @@ bool init(GLFWwindow* win) {
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;  // no layout file
-  ImGui::StyleColorsDark();
-  ImGui::GetStyle().WindowRounding = 4.f; ImGui::GetStyle().Alpha = 0.95f;
+  ImGuiStyle& st = ImGui::GetStyle();
+  ImGui::StyleColorsDark(&st);
+  // translucent dark-glass theme with a warm amber accent
+  st.WindowPadding = {10.f, 10.f};
+  st.FramePadding = {10.f, 5.f};
+  st.ItemSpacing = {8.f, 7.f};
+  st.ItemInnerSpacing = {6.f, 6.f};
+  st.WindowRounding = 10.f;
+  st.ChildRounding = 8.f;
+  st.FrameRounding = 6.f;
+  st.PopupRounding = 8.f;
+  st.GrabRounding = 6.f;
+  st.ScrollbarRounding = 6.f;
+  st.WindowBorderSize = 1.f;
+  st.FrameBorderSize = 1.f;
+  st.PopupBorderSize = 1.f;
+  st.ScrollbarSize = 8.f;
+  st.GrabMinSize = 12.f;
+  st.SeparatorTextBorderSize = 1.f;
+  st.SeparatorTextPadding = {0.f, 4.f};
+  st.HoverDelayNormal = 0.30f;
+  st.HoverStationaryDelay = 0.20f;
+  ImVec4* col = st.Colors;
+  const ImVec4 panel{0.043f, 0.059f, 0.090f, 0.72f};
+  const ImVec4 panel_solid{0.043f, 0.059f, 0.090f, 0.94f};
+  const ImVec4 accent{0.98f, 0.73f, 0.36f, 1.0f};
+  const ImVec4 widget{1.f, 1.f, 1.f, 0.095f};
+  const ImVec4 widget_hov{1.f, 1.f, 1.f, 0.16f};
+  const ImVec4 widget_act{1.f, 1.f, 1.f, 0.24f};
+  col[ImGuiCol_Text] = {0.91f, 0.93f, 0.96f, 1.f};
+  col[ImGuiCol_TextDisabled] = {0.64f, 0.69f, 0.76f, 1.f};
+  col[ImGuiCol_WindowBg] = panel;
+  col[ImGuiCol_TitleBg] = {0.035f, 0.048f, 0.075f, 0.85f};
+  col[ImGuiCol_TitleBgActive] = {0.055f, 0.075f, 0.115f, 0.92f};
+  col[ImGuiCol_PopupBg] = panel_solid;
+  col[ImGuiCol_Border] = {1.f, 1.f, 1.f, 0.10f};
+  col[ImGuiCol_FrameBg] = widget;
+  col[ImGuiCol_FrameBgHovered] = widget_hov;
+  col[ImGuiCol_FrameBgActive] = widget_act;
+  col[ImGuiCol_Button] = widget;
+  col[ImGuiCol_ButtonHovered] = widget_hov;
+  col[ImGuiCol_ButtonActive] = widget_act;
+  col[ImGuiCol_Header] = {0.98f, 0.73f, 0.36f, 0.16f};
+  col[ImGuiCol_HeaderHovered] = {0.98f, 0.73f, 0.36f, 0.26f};
+  col[ImGuiCol_HeaderActive] = {0.98f, 0.73f, 0.36f, 0.34f};
+  col[ImGuiCol_SliderGrab] = accent;
+  col[ImGuiCol_SliderGrabActive] = {1.0f, 0.84f, 0.52f, 1.0f};
+  col[ImGuiCol_CheckMark] = accent;
+  col[ImGuiCol_Separator] = {1.f, 1.f, 1.f, 0.10f};
+  col[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0};
+  col[ImGuiCol_ScrollbarGrab] = {1.f, 1.f, 1.f, 0.18f};
+  col[ImGuiCol_ScrollbarGrabHovered] = {1.f, 1.f, 1.f, 0.30f};
+  col[ImGuiCol_TextSelectedBg] = {0.98f, 0.73f, 0.36f, 0.24f};
   // crisp text: a TrueType font (Roboto Medium, compiled in) at the monitor's content scale instead of the 13 px bitmap font
+  // ImGui works in window coordinates. Where the window is measured in points and the framebuffer in pixels (macOS Retina: content scale 2, framebuffer 2x the
+  // window), ImGui already renders at DisplayFramebufferScale and 1.92+ bakes the glyphs at that scale: only the part of the content scale NOT covered by the
+  // framebuffer ratio enlarges the UI (Linux/X11 HiDPI: content scale 1.5, ratio 1). Scaling by the full content scale on the Mac doubled the panel.
   float xs = 1.f, ys = 1.f; glfwGetWindowContentScale(win, &xs, &ys);
-  const float dpi = std::max(1.f, std::max(xs, ys));
+  int ww = 0, wh = 0, fbw = 0, fbh = 0; glfwGetWindowSize(win, &ww, &wh); glfwGetFramebufferSize(win, &fbw, &fbh);
+  const float fb_ratio = (ww > 0 && fbw > 0) ? float(fbw) / float(ww) : 1.f;
+  const float dpi = std::max(1.f, std::max(xs, ys) / std::max(1.f, fb_ratio));
   ImFontConfig fc; fc.FontDataOwnedByAtlas = false;  // static array: the atlas must not free it
   if (io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bhs_ui_font), int(::bhs_ui_font_size), 17.f * dpi, &fc)) ImGui::GetStyle().ScaleAllSizes(dpi);
   if (!ImGui_ImplGlfw_InitForOpenGL(win, true)) return false;
+#ifdef __APPLE__
+  return ImGui_ImplOpenGL3_Init("#version 150");  // GLSL of OpenGL 3.2+/4.1 core on macOS
+#else
   return ImGui_ImplOpenGL3_Init("#version 460");
+#endif
 }
 void shutdown() { ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext(); }
 bool wants_mouse() { return ImGui::GetIO().WantCaptureMouse; }
 bool wants_keyboard() { return ImGui::GetIO().WantCaptureKeyboard; }
 void new_frame() { ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame(); }
+void hud_overlay(const std::string& text, bool top_right) {
+  if (text.empty()) return;
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  const ImGuiIO& io = ImGui::GetIO();
+  std::vector<std::string> lines; size_t pos = 0;
+  while (pos <= text.size()) { const size_t nl = text.find('\n', pos); lines.push_back(text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos)); if (nl == std::string::npos) break; pos = nl + 1; }
+  const float lh = ImGui::GetTextLineHeightWithSpacing(), pad = 6.f * io.FontGlobalScale + 4.f;
+  float wmax = 0.f;
+  for (auto& l : lines) wmax = std::max(wmax, ImGui::CalcTextSize(l[0] == '!' ? l.c_str() + 1 : l.c_str()).x);
+  const float w = wmax + 2 * pad, hh = lh * float(lines.size()) + 2 * pad - (lh - ImGui::GetTextLineHeight());
+  const float x0 = top_right ? std::max(10.f, io.DisplaySize.x - w - 12.f) : 12.f, y0 = 12.f;
+  dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w, y0 + hh), IM_COL32(11, 15, 23, 185), 8.f);
+  dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + w, y0 + hh), IM_COL32(255, 255, 255, 24), 8.f);
+  float y = y0 + pad;
+  for (auto& l : lines) {
+    const bool warn = !l.empty() && l[0] == '!';
+    dl->AddText(ImVec2(x0 + pad, y), warn ? IM_COL32(255, 90, 90, 255) : IM_COL32(235, 235, 235, 255), warn ? l.c_str() + 1 : l.c_str());
+    y += lh;
+  }
+}
+
+void evpa_overlay(const std::vector<float>& grid, int gx, int gy, double i_max) {
+  if (gx <= 0 || gy <= 0 || !(i_max > 0.0) || grid.size() < size_t(gx) * gy * 4) return;
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  const ImVec2 disp = ImGui::GetIO().DisplaySize;
+  if (disp.x <= 0.f || disp.y <= 0.f) return;
+  const float cell_w = disp.x / float(gx), cell_h = disp.y / float(gy);
+  const float step_px = std::min(cell_w, cell_h);
+  const float thr = 0.05f * float(i_max);
+  for (int y = 0; y < gy; ++y) {
+    for (int x = 0; x < gx; ++x) {
+      const float* st = &grid[(size_t(y) * gx + x) * 4];
+      if (st[0] <= thr) continue;
+      const double P = std::hypot(double(st[1]), double(st[2]));
+      if (!(P > 0.0)) continue;
+      const double chi = 0.5 * std::atan2(double(st[2]), double(st[1]));
+      const float hl = 0.45f * step_px * float(std::clamp(P / (0.5 * i_max), 0.25, 1.0));
+      const float vx = float(-std::sin(chi)), vy = float(-std::cos(chi));  // North = -y, East = -x
+      const float cx = (float(x) + 0.5f) * cell_w, cy = (float(y) + 0.5f) * cell_h;
+      dl->AddLine(ImVec2(cx - hl * vx, cy - hl * vy), ImVec2(cx + hl * vx, cy + hl * vy), IM_COL32(140, 240, 255, 220), 1.8f);
+    }
+  }
+}
+
 void render() { ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData()); }
 
 static void scan_dumps(State& st) {
@@ -177,6 +324,7 @@ static void scan_dumps(State& st) {
 static void advance(State& st, kcuda::Params& p, Camera& cam, const std::string& observer, double dt, Request& rq) {
   if (st.dump_scanned != st.dump_dir) { st.dump_scanned = st.dump_dir; scan_dumps(st); }
   if (p.model == 0 && !p.nodisk && st.disk_play) p.disk_time += double(st.disk_rate) * dt;
+  if (p.model == 6 && !p.nodisk && st.disk_play) p.debris_time += double(st.debris_rate) * dt;  // the cloud advances in coordinate time (the loop moves the particles)
   if (st.orbit_play) cam.phi_deg = std::fmod(cam.phi_deg + double(st.orbit_rate) * dt, 360.0);  // auto-orbit: the camera circles the hole (every variant, also the wormhole)
   if (p.model == 2 && st.dump_dir_ok && st.playing) {
     st.play_acc += dt * st.play_rate; int idx = st.dump_idx; bool ch = false;
@@ -184,6 +332,28 @@ static void advance(State& st, kcuda::Params& p, Camera& cam, const std::string&
     if (st.dump_blend && idx < st.dump_last) { rq.blend = true; rq.blend_idx = idx; rq.blend_tau = st.play_acc; st.dump_idx = idx; ch = false; }  // loop: snapshot idx and idx+1, tau = fraction
     if (ch) { st.dump_idx = idx; char path[1024]; std::snprintf(path, sizeof path, "%s/mad_%05d.bgm", st.dump_dir.c_str(), idx); rq.load_dump = true; rq.dump_path = path; }
   }
+}
+
+FreeReq draw_free(State& st, double fps, const FreeInfo& fi) {
+  FreeReq r;
+  if (!st.show) return r;
+  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("free fly (F1 show/hide)", &st.show, ImGuiWindowFlags_AlwaysAutoResize)) { ImGui::End(); return r; }
+  ImGui::Text("%.0f fps | free camera: x, y, z, no gravity", fps);
+  if (ImGui::Button("Back to the orbit view (F)")) r.leave = true;
+  ImGui::SameLine(); if (ImGui::Button("Reset position")) r.reset = true;
+  ImGui::SameLine(); if (ImGui::Button("Face the hole (R)")) r.face_hole = true;
+  ImGui::Separator();
+  ImGui::Text(fi.wormhole ? "l = %.2f rho | theta %.1f | phi %.1f" : "r = %.2f M | theta %.1f | phi %.1f", fi.q, fi.theta_deg, fi.phi_deg);
+  ImGui::SetNextItemWidth(180); ImGui::SliderFloat("speed [M/s]", &st.free_speed, 0.1f, 300.f, "%.1f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+  ImGui::Checkbox("faster far from the hole, slower near it", &st.free_scale);
+  ImGui::Text("now moving at %.2f M/s", fi.speed);
+  if (ImGui::Button(fi.hud ? "Hide HUD (H)" : "Show HUD (H)")) r.toggle_hud = true;
+  if (fi.at_limit) ImGui::TextColored(ImVec4(1.f, 0.5f, 0.3f, 1.f), "At the horizon: you cannot go further in (the camera stops here).");
+  ImGui::Separator();
+  ImGui::TextWrapped("W/S forward / back, A/D left / right, Space/Shift up / down, drag the mouse to look, Q/E roll, +/- speed, R face the hole, Backspace reset. The view keeps its direction in space as you move. No physics: you move in coordinates, not on a geodesic.");
+  ImGui::End();
+  return r;
 }
 
 FlightReq draw_flight(State& st, double fps, const FlightInfo& fi) {
@@ -195,6 +365,42 @@ FlightReq draw_flight(State& st, double fps, const FlightInfo& fi) {
   if (ImGui::Button("Back to the orbit view (F)")) r.leave = true;
   ImGui::SameLine(); if (ImGui::Button("Reset ship")) r.reset = true;
   ImGui::Separator();
+  if (fi.map && fi.map->have) {  // the orbit map: where the ship goes if the thrusters stay off
+    ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.f, 1.f), "Orbit map"); ImGui::SameLine(); ImGui::Checkbox("show", &st.map_show);
+    if (st.map_show) {
+      ImGui::RadioButton("top view", &st.map_view, 0); ImGui::SameLine(); ImGui::RadioButton("side view", &st.map_view, 1); ImGui::SameLine();
+      ImGui::SetNextItemWidth(90); ImGui::SliderFloat("zoom", &st.map_zoom, 0.3f, 6.f, "%.1fx", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+      const float S = 280.f; const ImVec2 p0 = ImGui::GetCursorScreenPos();
+      ImGui::InvisibleButton("##orbitmap", ImVec2(S, S)); ImDrawList* dl = ImGui::GetWindowDrawList();
+      const auto& pv = fi.map->pv;
+      double ext = std::max(12.0, 1.15 * fi.ship.r);  // half-width of the map in M: the ship, the apoapsis and the predicted path
+      if (std::isfinite(pv.r_apo)) ext = std::max(ext, 1.15 * pv.r_apo);
+      for (const auto& q : pv.path) ext = std::max(ext, 1.05 * q.r);
+      ext = std::min(ext, 400.0) / std::max(0.3, double(st.map_zoom));
+      const float sc = float(0.5 * S / ext);
+      auto to_screen = [&](const bhs::orbit::Point& q) { const auto c = bhs::orbit::cartesian(q); const double u = c.x, v = st.map_view == 0 ? c.y : c.z; return ImVec2(p0.x + 0.5f * S + float(u) * sc, p0.y + 0.5f * S - float(v) * sc); };
+      const ImVec2 ctr(p0.x + 0.5f * S, p0.y + 0.5f * S);
+      dl->PushClipRect(p0, ImVec2(p0.x + S, p0.y + S), true);
+      dl->AddRectFilled(p0, ImVec2(p0.x + S, p0.y + S), IM_COL32(8, 8, 18, 255));
+      dl->AddLine(ImVec2(p0.x, ctr.y), ImVec2(p0.x + S, ctr.y), IM_COL32(40, 40, 60, 255)); dl->AddLine(ImVec2(ctr.x, p0.y), ImVec2(ctr.x, p0.y + S), IM_COL32(40, 40, 60, 255));
+      auto ring = [&](double r, ImU32 col, bool dashed) { const int n = dashed ? 72 : 96; for (int i = 0; i < n; i += dashed ? 2 : 1) { const double a0 = 2 * M_PI * i / n, a1 = 2 * M_PI * (i + 1) / n; dl->AddLine(ImVec2(ctr.x + float(r * std::cos(a0)) * sc, ctr.y - float(r * std::sin(a0)) * sc), ImVec2(ctr.x + float(r * std::cos(a1)) * sc, ctr.y - float(r * std::sin(a1)) * sc), col); } };
+      dl->AddCircleFilled(ctr, float(fi.r_horizon) * sc, IM_COL32(0, 0, 0, 255), 48);
+      ring(fi.r_horizon, IM_COL32(200, 60, 60, 255), false); ring(fi.r_photon, IM_COL32(230, 170, 60, 200), true); ring(fi.r_isco, IM_COL32(90, 200, 120, 200), true);
+      const auto& tr = *(&fi.map->trail);
+      for (size_t i = 1; i < tr.size(); ++i) dl->AddLine(to_screen(tr[i - 1]), to_screen(tr[i]), IM_COL32(130, 130, 130, 200), 1.5f);
+      for (size_t i = 1; i < pv.path.size(); ++i) dl->AddLine(to_screen(pv.path[i - 1]), to_screen(pv.path[i]), IM_COL32(80, 220, 255, 255), 2.f);
+      const ImVec2 sp = to_screen(fi.ship); dl->AddCircleFilled(sp, 4.f, IM_COL32(255, 230, 60, 255)); dl->AddCircle(sp, 6.f, IM_COL32(255, 230, 60, 180));
+      dl->PopClipRect();
+      dl->AddRect(p0, ImVec2(p0.x + S, p0.y + S), IM_COL32(120, 120, 140, 255));
+      ImGui::TextColored(ImVec4(0.5f, 0.86f, 1.f, 1.f), "predicted (thrusters off)"); ImGui::SameLine(); ImGui::TextDisabled("| grey: flown | red horizon, orange photon sphere, green ISCO");
+      const char* kind = pv.kind == bhs::orbit::Kind::Bound ? "bound orbit" : pv.kind == bhs::orbit::Kind::Escape ? "escape (unbound)" : "plunge into the hole";
+      if (pv.kind == bhs::orbit::Kind::Bound) ImGui::Text("%s | periapsis %.2f M, apoapsis %.2f M, eccentricity %.3f", kind, pv.r_peri, pv.r_apo, pv.ecc);
+      else if (pv.kind == bhs::orbit::Kind::Escape) ImGui::Text("%s | periapsis %.2f M, never returns", kind, pv.r_peri);
+      else ImGui::Text("%s | no turning point above the horizon", kind);
+      ImGui::TextDisabled("Inclined Kerr orbits precess: the path is the true trajectory, not a closed ellipse.");
+    }
+    ImGui::Separator();
+  }
   ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.f, 1.f), "Orbit assist");
   ImGui::Text("r = %.2f M | speed %.3f c | radial %+.3f c | circular here %.3f c", fi.r, fi.speed, fi.v_radial, fi.v_circ);
   if (ImGui::Button("Circularize here (C)")) r.circularize = true;
@@ -215,42 +421,144 @@ FlightReq draw_flight(State& st, double fps, const FlightInfo& fi) {
   return r;
 }
 
+// What an animation speed (M of time per second of screen) means in real time, for Sgr A* and for a 10 solar-mass hole.
+static void time_hint(double m_per_s) {
+  const auto sgr = bhs::units::sgr_a_star();
+  ImGui::TextDisabled("1 s on screen = %s at Sgr A* (4.3e6 Msun), %s for a 10 Msun hole", bhs::units::human_time(m_per_s * sgr.t_g()).c_str(), bhs::units::human_time(m_per_s * bhs::units::kTsun * 10.0).c_str());
+}
+
+Request animate(State& st, kcuda::Params& p, double dt) {
+  Request rq; Camera cam{}; advance(st, p, cam, std::string(), dt, rq);
+  return rq;
+}
+
 Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bool cinematic, const Perf& perf, double dt) {
   Request rq;
   advance(st, p, cam, observer, dt, rq);
   if (!st.show) return rq;
-  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSize(ImVec2(400, 720), ImGuiCond_FirstUseEver);
-  if (!ImGui::Begin("black-hole-sim (F1 show/hide)", &st.show)) { ImGui::End(); return rq; }
-  ImGui::Text("%.0f fps | %.1f ms/sample | sample %d", perf.fps, perf.ms, perf.samples);
+  ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(390, 680), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("black-hole-sim (F1 hide)", &st.show)) { ImGui::End(); return rq; }
+  const kcuda::MetricKind metric_before = kcuda::metric_kind(p);  // compared by reconcile_metric after all the widgets
+  ImGui::TextColored(ImVec4(0.98f, 0.73f, 0.36f, 1.f), "%.0f fps", perf.fps);
+  ImGui::SameLine(); ImGui::TextDisabled("| %.1f ms/sample | %d spp", perf.ms, perf.samples);
   std::string why; const Badge b = classify(p, cinematic, why);
   ImGui::TextColored(badge_colour(b), "[%s]", badge_name(b)); ImGui::SameLine(); ImGui::TextWrapped("%s", why.c_str());
   ImGui::Separator();
   { const bool can_fly = !p.wormhole && p.charge == 0 && p.lambda == 0;  // the ship is a Kerr geodesic pilot
     ImGui::BeginDisabled(!can_fly);
-    if (ImGui::Button("Fly the ship (F)")) rq.toggle_flight = true;
+    if (ImGui::Button("Fly (F)")) rq.toggle_flight = true;
     ImGui::EndDisabled();
-    if (!can_fly && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Flight is only defined for Kerr (and Schwarzschild).\nIn the wormhole use the mouse wheel, the position slider or 'travel through the throat'."); }
-  ImGui::SameLine(); if (ImGui::Button("Save snapshot")) rq.want_screenshot = true;
-  ImGui::TextDisabled("Fly: thrusters on a free-falling Kerr geodesic. Snapshot: snapshots/bhs_NNN.png + .txt (the command that reproduces it).");
+    if (!can_fly && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Flight is only defined for Kerr (and Schwarzschild).\nIn the wormhole use the mouse wheel or 'travel through the throat'."); }
+  ImGui::SameLine(); if (ImGui::Button("Free fly")) rq.toggle_free = true;
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move freely without gravity (WASD + Space/Shift). Stops at the horizon.");
+  ImGui::SameLine(); if (ImGui::Button("Snapshot")) rq.want_screenshot = true;
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Saves snapshots/bhs_NNN.png + .txt (reproducible CLI command).");
   ImGui::Separator();
 
-  if (ImGui::CollapsingHeader("Versions and variants", ImGuiTreeNodeFlags_DefaultOpen)) {
-    const char* last = "";
-    for (int i = 0; i < kN; ++i) {
-      if (std::string(kScenarios[i].group) != last) { last = kScenarios[i].group; ImGui::TextDisabled("%s", last); }
-      ImGui::PushStyleColor(ImGuiCol_Text, badge_colour(kScenarios[i].badge));
-      char lab[160]; std::snprintf(lab, sizeof lab, "%s##sc%d", kScenarios[i].title, i);
-      const bool sel = ImGui::Selectable(lab, st.scenario == i);
-      ImGui::PopStyleColor();
-      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n[%s]", kScenarios[i].note, badge_name(kScenarios[i].badge));
-      if (sel) { st.scenario = i; rq.apply_setup = true; rq.setup = make_setup(i, p); }
+  // Compact Preset Selector (replaces the 33-line scrolling wall)
+  {
+    const char* cur_title = (st.scenario >= 0 && st.scenario < kN) ? kScenarios[st.scenario].title : "Custom";
+    ImGui::SetNextItemWidth(-1.f);
+    if (ImGui::BeginCombo("##preset_combo", cur_title, ImGuiComboFlags_HeightLarge)) {
+      const char* last = "";
+      for (int i = 0; i < kN; ++i) {
+        if (std::string(kScenarios[i].group) != last) {
+          last = kScenarios[i].group;
+          ImGui::SeparatorText(last);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, badge_colour(kScenarios[i].badge));
+        char lab[160]; std::snprintf(lab, sizeof lab, "%s##sc%d", kScenarios[i].title, i);
+        const bool sel = ImGui::Selectable(lab, st.scenario == i);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n[%s]", kScenarios[i].note, badge_name(kScenarios[i].badge));
+        if (sel) {
+          st.scenario = i; rq.apply_setup = true; rq.setup = make_setup(i, p);
+          if (rq.setup.p.polarized) st.pol_evpa = true;
+        }
+      }
+      ImGui::EndCombo();
+    }
+    if (st.scenario >= 0 && st.scenario < kN) {
+      ImGui::TextDisabled("%s", kScenarios[st.scenario].group);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kScenarios[st.scenario].note);
     }
   }
 
   if (p.wormhole && !st.sky2_note.empty()) ImGui::TextColored(ImVec4(1.f, 0.45f, 0.35f, 1.f), "%s", st.sky2_note.c_str());
 
-  if (ImGui::CollapsingHeader("Black hole", ImGuiTreeNodeFlags_DefaultOpen)) {
+  // Dynamic context-grouped controls for whatever variant/preset is currently active
+  if (ImGui::CollapsingHeader("Active mode controls", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::PushID("active_mode");
+    if (p.wormhole) {
+      bool ell = p.wh_ellis; if (ImGui::Checkbox("Ellis (otherwise: Interstellar)", &ell)) p.wh_ellis = ell;
+      float lc = float(p.wh_lc);
+      if (ImGui::SliderFloat("position l (rho); < 0: far side", &lc, -60.f, 60.f, "%.2f", ImGuiSliderFlags_Logarithmic)) { p.wh_lc = lc; cam.dist = std::max(0.1, std::fabs(double(lc))); }
+      ImGui::Checkbox("travel through the throat", &st.wh_travel); ImGui::SameLine(); ImGui::SetNextItemWidth(95); ImGui::SliderFloat("beta", &st.wh_speed, 0.05f, 0.95f, "%.2f");
+      if (ImGui::Checkbox("free-fall orbit (curved entry)", &st.wh_orbit_on)) st.wh_orbit_reset = true;
+    } else if (p.model == 6) {
+      int kd = p.debris_kind; ImGui::Combo("cloud", &kd, "ring\0tidal stream\0star cluster\0"); p.debris_kind = kd;
+      int n = p.debris_n; if (ImGui::SliderInt("particles", &n, 500, 60000, "%d", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) p.debris_n = n;
+      if (ImGui::Checkbox("gridless particles (3D spatial hash)", &p.debris_gridless)) {
+        if (!p.debris_gridless) p.debris_rt = false;
+      }
+      if (ImGui::Checkbox("OptiX RT Core BVH + GPU orbits", &p.debris_rt)) {
+        if (p.debris_rt) p.debris_gridless = true;
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trace curved Kerr chords against an OptiX 9.1 custom AABB BVH on RT Cores and integrate particle orbits on GPU.");
+      if (p.debris_gridless) {
+        float rad = float(p.debris_radius);
+        if (ImGui::SliderFloat("particle radius", &rad, 0.f, 0.8f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) p.debris_radius = rad;
+      }
+      ImGui::Checkbox("play##deb", &st.disk_play); ImGui::SameLine(); ImGui::SetNextItemWidth(140); ImGui::SliderFloat("M/s##deb", &st.debris_rate, 2.f, 1000.f, "%.0f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+    } else if (p.model == 2) {
+      ImGui::Checkbox("polarized GRRT (Stokes I, Q, U, V)", &p.polarized);
+      if (p.polarized) {
+        ImGui::Combo("Stokes view", &p.pol_view, "Intensity I (T_b)\0Linear |P| (T_b)\0Circular V/I\0Pol fraction |P|/I\0");
+        ImGui::Checkbox("EVPA ticks overlay", &st.pol_evpa);
+        if (st.pol_sum.i_max > 0.0) {
+          ImGui::TextDisabled("|m|_net=%.3f <|m|>=%.3f v_net=%+.4f |b2|=%.3f",
+                              st.pol_sum.m_net, st.pol_sum.m_avg, st.pol_sum.v_net, st.pol_sum.beta2_abs);
+        }
+      }
+      float rh = float(p.rhigh); if (ImGui::SliderFloat("R_high", &rh, 1.f, 160.f, "%.0f", ImGuiSliderFlags_Logarithmic)) p.rhigh = rh;
+      if (st.dump_dir_ok) {
+        ImGui::Checkbox("play##grm", &st.playing); ImGui::SameLine(); ImGui::SetNextItemWidth(110); ImGui::SliderFloat("dumps/s", &st.play_rate, 1.f, 30.f);
+        ImGui::Checkbox("interpolate in time (smooth)", &st.dump_blend);
+      }
+    } else if (p.model == 0 && p.hr > 0) {
+      float fil = float(p.disk_filaments), h = float(p.hr), t = float(p.tau);
+      ImGui::SliderFloat("3D filaments", &fil, 0.f, 2.f);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("3D sheared domain-warped filaments + dark dust lanes (Interstellar look).");
+      ImGui::SliderFloat("H/r", &h, 0.01f, 0.2f);
+      ImGui::SliderFloat("tau", &t, 0.5f, 10.f);
+      p.disk_filaments = fil; p.hr = h; p.tau = t;
+      ImGui::Checkbox("play disk time", &st.disk_play); ImGui::SameLine(); ImGui::SetNextItemWidth(110); ImGui::SliderFloat("M/s", &st.disk_rate, 1.f, 100.f, "%.0f", ImGuiSliderFlags_Logarithmic);
+    } else if (p.lp_h > 0) {
+      float h_ui = float(p.lp_h);
+      const double rh = 1.0 + std::sqrt(std::max(0.0, 1.0 - p.a * p.a));
+      if (ImGui::SliderFloat("corona height h [M]", &h_ui, float(rh) + 0.1f, 40.f, "%.2f", ImGuiSliderFlags_Logarithmic)) p.lp_h = std::max<double>(h_ui, rh + 0.05);
+      ImGui::Checkbox("light plunging region", &p.lp_plunge);
+      float gm = float(p.lp_gamma), rf = float(p.lp_refl);
+      ImGui::SliderFloat("Gamma", &gm, 1.2f, 3.0f, "%.2f"); ImGui::SliderFloat("reflection", &rf, 0.f, 5.f, "%.2f");
+      p.lp_gamma = gm; p.lp_refl = rf;
+    } else if (p.model == 1 || p.model == 3) {
+      float n = float(std::log10(p.ne0)), be = float(p.plasma_beta), te = float(p.theta_e_max);
+      if (ImGui::SliderFloat("log10 n_e0", &n, 3.f, 7.f)) p.ne0 = std::pow(10.0, n);
+      ImGui::SliderFloat("beta", &be, 0.5f, 30.f); ImGui::SliderFloat("Theta_e max", &te, 5.f, 40.f);
+      p.plasma_beta = be; p.theta_e_max = te;
+    } else {
+      float a = float(p.a);
+      if (ImGui::SliderFloat("spin a", &a, 0.f, 0.9999f, "%.4f")) p.a = a;
+      ImGui::Checkbox("auto-orbit camera", &st.orbit_play);
+      bool cin = cinematic; if (ImGui::Checkbox("cinematic finish", &cin)) rq.toggle_cinematic = true;
+    }
+    float ex_q = float(std::log10(p.exposure));
+    if (ImGui::SliderFloat("exposure (log10)", &ex_q, -1.5f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) p.exposure = std::pow(10.0, ex_q);
+    ImGui::PopID();
+  }
+
+  if (ImGui::CollapsingHeader("Black hole & metric")) {
     int kind = p.wormhole ? 3 : p.lambda > 0 ? 2 : p.charge > 0 ? 1 : 0;
     const char* kinds[] = {"Kerr", "Kerr-Newman / Reissner-Nordstrom", "Schwarzschild-de Sitter", "Wormhole"};
     int nk = kind;
@@ -265,34 +573,43 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
     if (p.charge > 0 || nk == 1) {
       float q = float(p.charge);
       if (ImGui::SliderFloat("charge Q", &q, 0.01f, 1.5f, "%.3f")) p.charge = q;
-      const bool naked = p.a * p.a + p.charge * p.charge >= 1.0;
-      if (naked) { p.nt = false; if (p.rin < 0) p.rin = 6; ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1), "a^2 + Q^2 >= 1: naked singularity (Newtonian disk, r_in = %.1f)", p.rin); }
-      else p.rin = -1;
+      if (kcuda::metric_kind(p) == kcuda::MetricKind::NakedKN) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1), "a^2 + Q^2 >= 1: naked singularity (Newtonian disk, r_in = %.1f)", p.rin < 0 ? 6.0 : p.rin);
     }
     if (p.lambda > 0) {
       float l = float(p.lambda);
       if (ImGui::SliderFloat("Lambda", &l, 1e-4f, 0.11f, "%.4f", ImGuiSliderFlags_Logarithmic)) p.lambda = l;
-      p.nt = false; if (p.rin < 0) p.rin = 6;
     }
     if (p.wormhole) {
       bool ell = p.wh_ellis; if (ImGui::Checkbox("Ellis (otherwise: Interstellar)", &ell)) p.wh_ellis = ell;
       float lc = float(p.wh_lc);
       if (ImGui::SliderFloat("position l (rho); < 0: far side", &lc, -60.f, 60.f, "%.2f", ImGuiSliderFlags_Logarithmic)) { p.wh_lc = lc; cam.dist = std::max(0.1, std::fabs(double(lc))); }
       ImGui::Checkbox("travel through the throat", &st.wh_travel); ImGui::SameLine(); ImGui::SetNextItemWidth(110); ImGui::SliderFloat("beta (v/c)", &st.wh_speed, 0.05f, 0.95f, "%.2f");
+      if (ImGui::Checkbox("free-fall orbit (curved entry)", &st.wh_orbit_on)) st.wh_orbit_reset = true;
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("A timelike geodesic with conserved E and L: with a tangential velocity the path bends.\nIt crosses the throat if E^2 - 1 > L^2/rho^2, otherwise it turns back (Ellis).\nThe camera looks along the velocity.");
+      if (st.wh_orbit_on) {
+        bool ch = false;
+        ch |= ImGui::SliderFloat("start l (rho)", &st.wh_orbit_v[0], 2.f, 40.f, "%.1f");
+        ch |= ImGui::SliderFloat("beta radial", &st.wh_orbit_v[1], -0.95f, 0.95f, "%.2f");
+        ch |= ImGui::SliderFloat("beta tangential", &st.wh_orbit_v[2], 0.f, 0.6f, "%.3f");
+        ch |= ImGui::SliderFloat("plane inclination (deg)", &st.wh_orbit_v[3], -90.f, 90.f, "%.0f");
+        ImGui::SliderFloat("proper time per second", &st.wh_orbit_rate, 0.2f, 5.f, "%.1f", ImGuiSliderFlags_Logarithmic);
+        if (ch || ImGui::Button("restart")) st.wh_orbit_reset = true;
+        ImGui::TextDisabled("tau = %.1f", st.wh_tau);
+      }
     }
   }
 
   if (ImGui::CollapsingHeader("Disk")) {
     const bool restricted = p.wormhole || p.charge > 0 || p.lambda > 0;
-    int dk = p.nodisk ? 0 : p.lp_h > 0 ? 9 : p.model == 5 ? 8 : p.model == 4 ? 7 : p.model == 3 ? 6 : p.model == 2 ? 5 : p.model == 1 ? 4 : p.hr > 0 ? 3 : p.nt ? 1 : 2;
-    const char* dks[] = {"None", "Thin Novikov-Thorne", "Thin Newtonian", "Thick (layer)", "Radio: torus", "Radio: GRMHD", "Radio: RIAF (parametric)", "Spherical inflow (bolometric)", "Jet walls (dual cone)", "X-ray: lamppost reflection (bolometric)"};
+    int dk = p.nodisk ? 0 : p.lp_h > 0 ? 9 : p.model == 6 ? 10 : p.model == 5 ? 8 : p.model == 4 ? 7 : p.model == 3 ? 6 : p.model == 2 ? 5 : p.model == 1 ? 4 : p.hr > 0 ? 3 : p.nt ? 1 : 2;
+    const char* dks[] = {"None", "Thin Novikov-Thorne", "Thin Newtonian", "Thick (layer)", "Radio: torus", "Radio: GRMHD", "Radio: RIAF (parametric)", "Spherical inflow (bolometric)", "Jet walls (dual cone)", "X-ray: lamppost reflection (bolometric)", "Debris (test particles)"};
     int nd = dk;
     if (restricted) ImGui::TextDisabled("Greyed-out disks are not defined for this metric (hover for the reason).");
     const kcuda::MetricKind mk = kcuda::metric_kind(p);
-    const kcuda::DiskKind dkind[] = {kcuda::DiskKind::None, kcuda::DiskKind::NovikovThorne, kcuda::DiskKind::Newtonian, kcuda::DiskKind::Thick, kcuda::DiskKind::Torus, kcuda::DiskKind::Grmhd, kcuda::DiskKind::Riaf, kcuda::DiskKind::Spherical, kcuda::DiskKind::JetCones, kcuda::DiskKind::Lamppost};
+    const kcuda::DiskKind dkind[] = {kcuda::DiskKind::None, kcuda::DiskKind::NovikovThorne, kcuda::DiskKind::Newtonian, kcuda::DiskKind::Thick, kcuda::DiskKind::Torus, kcuda::DiskKind::Grmhd, kcuda::DiskKind::Riaf, kcuda::DiskKind::Spherical, kcuda::DiskKind::JetCones, kcuda::DiskKind::Lamppost, kcuda::DiskKind::Debris};
     bool picked = false;
     if (ImGui::BeginCombo("Type", dks[dk])) {  // unsupported combinations (combos.hpp) are shown disabled, with the reason as a tooltip
-      for (int i = 0; i < 10; ++i) {
+      for (int i = 0; i < 11; ++i) {
         const char* why = ""; const bool ok = kcuda::disk_supported(mk, dkind[i], &why);
         ImGui::BeginDisabled(!ok);
         if (ImGui::Selectable(dks[i], i == dk)) { nd = i; picked = true; }
@@ -303,15 +620,16 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
     }
     if (picked && nd != dk) {
       p.lp_h = 0.0;  // only the lamppost entry (below) turns it on
-      p.nodisk = nd == 0; p.model = nd == 4 ? 1 : nd == 5 ? 2 : nd == 6 ? 3 : nd == 7 ? 4 : nd == 8 ? 5 : 0; p.nt = nd == 1; p.hr = nd == 3 ? 0.06 : 0; if (nd == 3) { p.tau = 4; p.flare = 0.15; p.nt = true; }
+      p.nodisk = nd == 0; p.model = nd == 4 ? 1 : nd == 5 ? 2 : nd == 6 ? 3 : nd == 7 ? 4 : nd == 8 ? 5 : nd == 10 ? 6 : 0; p.nt = nd == 1; p.hr = nd == 3 ? 0.06 : 0; if (nd == 3) { p.tau = 4; p.flare = 0.15; p.nt = true; }
       if (nd == 9) { p.nodisk = false; p.model = 0; p.hr = 0; p.nt = false; p.lp_h = 6.0; p.lp_async = true; p.lp_lo = -4.0; p.lp_hi = 1.0; p.rout = std::max(p.rout, 30.0); p.fov_deg = 40; cam.dist = std::max(cam.dist, 70.0); }
+      else if (nd == 10) { p.nodisk = false; p.fov_deg = 40; cam.dist = std::max(cam.dist, 60.0); p.prec = kcuda::Precision::Float; p.tol = 2e-5; p.nt = false; p.debris_kind = 0; p.debris_n = 20000; p.debris_gain = 3e-4; p.debris_nr = 96; p.debris_nth = 48; p.debris_nph = 192; p.sph_lo = -5; p.sph_hi = 1; }
       else if (nd == 8) { p.nodisk = false; p.fov_deg = 24; cam.dist = std::max(cam.dist, 100.0); p.prec = kcuda::Precision::Float; p.tol = 2e-5; p.nt = false; }
       else if (nd == 7) { p.nodisk = false; p.fov_deg = 24; cam.dist = std::max(cam.dist, 100.0); p.prec = kcuda::Precision::Float; p.tol = 2e-5; p.nt = false; p.sph_narayan = false; p.sph_rin = 0; }
       else if (nd >= 4) { p.nodisk = false; p.fov_deg = 16; cam.dist = std::max(cam.dist, 150.0); p.mbh = 6.5e9; p.nu_ghz = 230; p.tb_lo = 8.5; p.tb_hi = 11; p.prec = kcuda::Precision::Float; p.tol = 2e-5; p.nt = false;
         if (nd == 4) { p.torus_rin = 7; p.torus_rmax = 12; p.ne0 = 3e4; p.plasma_beta = 3; p.theta_e_max = 20; } else if (nd == 6) { p.rin = -1; p.ne0 = 8e3; p.plasma_beta = 10; p.theta_e_max = 12; p.riaf_pn = 1.1; p.riaf_pt = 0.84; p.riaf_hr = 0.3; p.riaf_xi = 0.5; p.riaf_rout = 40; } else { p.electrons = 1; p.emission = 1; p.munit = 7.361e24; p.grmhd_rcap = 30; p.grmhd_sigma_cut = 1; } }
     }
     if (!p.nodisk && p.model == 0) { float ro = float(p.rout); if (ImGui::SliderFloat("outer radius", &ro, 8.f, 80.f)) p.rout = ro; }
-    if (p.hr > 0) { float h = float(p.hr), t = float(p.tau), f = float(p.flare); ImGui::SliderFloat("H/r", &h, 0.01f, 0.2f); ImGui::SliderFloat("tau", &t, 0.5f, 10.f); ImGui::SliderFloat("flare", &f, 0.f, 0.5f); p.hr = h; p.tau = t; p.flare = f; }
+    if (p.hr > 0) { float h = float(p.hr), t = float(p.tau), f = float(p.flare), fil = float(p.disk_filaments); ImGui::SliderFloat("H/r", &h, 0.01f, 0.2f); ImGui::SliderFloat("tau", &t, 0.5f, 10.f); ImGui::SliderFloat("flare", &f, 0.f, 0.5f); ImGui::SliderFloat("3D filaments", &fil, 0.f, 2.f); if (ImGui::IsItemHovered()) ImGui::SetTooltip("3D sheared domain-warped filaments + dark dust lanes (Interstellar look)."); p.hr = h; p.tau = t; p.flare = f; p.disk_filaments = fil; }
     if (p.model == 3) {  // parametric RIAF: every number is a free model parameter
       float pn = float(p.riaf_pn), pt = float(p.riaf_pt), hr = float(p.riaf_hr), xi = float(p.riaf_xi);
       ImGui::SliderFloat("n_e ~ r^-p", &pn, 0.5f, 2.f); ImGui::SliderFloat("Theta_e ~ r^-q", &pt, 0.f, 1.5f); ImGui::SliderFloat("H/r", &hr, 0.05f, 0.6f); ImGui::SliderFloat("Omega / Omega_K", &xi, 0.1f, 1.f);
@@ -333,6 +651,37 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
       ImGui::SliderFloat("log10 I min##lp", &lo, -8.f, 0.f); ImGui::SliderFloat("log10 I max##lp", &hi, -3.f, 3.f);
       p.lp_lo = lo; p.lp_hi = std::max<double>(hi, lo + 0.5);
       ImGui::TextDisabled("X-ray view: reflected light of a point corona (Wilkins & Fabian 2012). Bolometric, false colour; the corona is not drawn.");
+    }
+    if (p.model == 6) {  // debris: a cloud of test particles; every number is a model choice, the particles themselves follow exact geodesics
+      int kd = p.debris_kind; ImGui::Combo("cloud", &kd, "ring\0tidal stream\0star cluster\0"); p.debris_kind = kd;
+      int n = p.debris_n; if (ImGui::SliderInt("particles", &n, 500, 60000, "%d", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) p.debris_n = n;
+      if (kd == 1) {
+        float rp = float(p.debris_rp), r0 = float(p.debris_ra0), r1 = float(p.debris_ra1);
+        ImGui::SliderFloat("periapsis [M]", &rp, 3.f, 60.f, "%.1f", ImGuiSliderFlags_AlwaysClamp); ImGui::SliderFloat("apoapsis, nearest [M]", &r0, 20.f, 400.f, "%.0f", ImGuiSliderFlags_AlwaysClamp); ImGui::SliderFloat("apoapsis, farthest [M]", &r1, 20.f, 800.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        p.debris_rp = rp; p.debris_ra0 = std::max<double>(r0, rp + 1.0); p.debris_ra1 = std::max<double>(r1, p.debris_ra0);
+      } else {
+        float ri = float(p.debris_rin), ro = float(p.debris_rout);
+        ImGui::SliderFloat("inner radius [M]", &ri, 2.f, 60.f, "%.1f", ImGuiSliderFlags_AlwaysClamp); ImGui::SliderFloat("outer radius [M]", &ro, 4.f, 120.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        p.debris_rin = ri; p.debris_rout = std::max<double>(ro, ri + 0.5);
+        if (kd == 0) { float inc = float(p.debris_incl), sp = float(p.debris_speed); ImGui::SliderFloat("thickness (latitude scatter) [deg]", &inc, 0.f, 20.f, "%.1f", ImGuiSliderFlags_AlwaysClamp); ImGui::SliderFloat("speed scatter", &sp, 0.f, 0.3f, "%.3f", ImGuiSliderFlags_AlwaysClamp); p.debris_incl = inc; p.debris_speed = sp; }
+      }
+      if (kd != 2) ImGui::Checkbox("retrograde (against the spin)", &p.debris_retro);
+      ImGui::Checkbox("gridless particles (3D spatial hash)", &p.debris_gridless);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render individual 3D Gaussian particles with exact per-particle covariant 4-velocity instead of binning into a spherical grid.");
+      if (p.debris_gridless) {
+        ImGui::Checkbox("OptiX RT Core BVH + GPU orbits", &p.debris_rt);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trace curved Kerr chords against an OptiX 9.1 custom AABB BVH on RT Cores and integrate particle orbits directly on the GPU.");
+        float rad = float(p.debris_radius);
+        if (ImGui::SliderFloat("particle radius at 10 M (0 = auto)", &rad, 0.f, 0.8f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) p.debris_radius = rad;
+      }
+      if (ImGui::Button("new random cloud")) ++p.debris_seed;
+      float tt = float(p.debris_time); if (ImGui::SliderFloat("time t [M]", &tt, 0.f, 20000.f, "%.0f", ImGuiSliderFlags_AlwaysClamp)) p.debris_time = tt;
+      ImGui::Checkbox("play", &st.disk_play); ImGui::SameLine(); ImGui::SetNextItemWidth(160); ImGui::SliderFloat("M per second", &st.debris_rate, 2.f, 1000.f, "%.0f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+      time_hint(st.debris_rate);
+      float lg = float(std::log10(std::max(1e-12, p.debris_gain))), lo = float(p.sph_lo), hi = float(p.sph_hi);
+      ImGui::SliderFloat("log10 brightness gain", &lg, -6.f, 1.f); ImGui::SliderFloat("log10 I min##deb", &lo, -12.f, 0.f); ImGui::SliderFloat("log10 I max##deb", &hi, -8.f, 4.f);
+      p.debris_gain = std::pow(10.0, double(lg)); p.sph_lo = lo; p.sph_hi = std::max<double>(hi, lo + 0.5);
+      ImGui::TextDisabled("Test particles on exact Kerr geodesics; no pressure, no collisions. Brightness = gain x density (aesthetic); false colour.");
     }
     if (p.model == 5) {  // dual-cone jet walls: every number is a model choice (the paper's main case: 30 deg, w = 1/128, alpha = 5)
       float tc = float(p.cone_theta_deg), al = float(p.cone_alpha), lo = float(p.cone_lo), hi = float(p.cone_hi);
@@ -356,6 +705,17 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
       float sc = float(p.grmhd_sigma_cut);
       if (ImGui::SliderFloat("sigma cut (0 = off)", &sc, 0.f, 30.f, "%.1f")) p.grmhd_sigma_cut = sc;
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("No emission where sigma = b^2/rho exceeds the cut: the jet funnel, where the density is a numerical floor.\nEHT M87 papers use 1 (10 tested); Chael et al. 2019 used 25.");
+      ImGui::Checkbox("polarized GRRT (Stokes I, Q, U, V)", &p.polarized);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Full 4-Stokes polarized radiative transfer with Walker-Penrose parallel transport and Shcherbakov Faraday rotation/conversion.");
+      if (p.polarized) {
+        ImGui::Combo("Stokes view", &p.pol_view, "Intensity I (T_b)\0Linear |P| (T_b)\0Circular V/I\0Pol fraction |P|/I\0");
+        ImGui::Checkbox("EVPA ticks overlay", &st.pol_evpa);
+        if (st.pol_sum.i_max > 0.0) {
+          ImGui::TextDisabled("|m|_net=%.3f <|m|>=%.3f v_net=%+.4f |b2|=%.3f (%.1f deg)",
+                              st.pol_sum.m_net, st.pol_sum.m_avg, st.pol_sum.v_net,
+                              st.pol_sum.beta2_abs, st.pol_sum.beta2_arg_deg);
+        }
+      }
       ImGui::SliderFloat("T_b min (log)", &tl, 6.f, 11.f); ImGui::SliderFloat("T_b max (log)", &th, 8.f, 12.f); p.tb_lo = tl; p.tb_hi = std::max<double>(th, tl + 0.5);
       char buf[512]; std::snprintf(buf, sizeof buf, "%s", st.dump_dir.c_str());
       if (ImGui::InputText("dump folder", buf, sizeof buf)) { st.dump_dir = buf; scan_dumps(st); }
@@ -364,6 +724,7 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
       if (st.dump_dir_ok) {
         int idx = st.dump_idx; bool ch = ImGui::SliderInt("snapshot", &idx, st.dump_first, st.dump_last);
         ImGui::Checkbox("play", &st.playing); ImGui::SameLine(); ImGui::SetNextItemWidth(120); ImGui::SliderFloat("dumps/s", &st.play_rate, 1.f, 30.f);
+        time_hint(2.0 * st.play_rate);  // 2 M between snapshots
         ImGui::Checkbox("interpolate in time (smooth)", &st.dump_blend);
         if (ch) { st.dump_idx = idx; char path[1024]; std::snprintf(path, sizeof path, "%s/mad_%05d.bgm", st.dump_dir.c_str(), idx); rq.load_dump = true; rq.dump_path = path; }
         ImGui::TextDisabled("2 M between snapshots (T600_d); t = %.0f M", 10000.0 + 2.0 * (idx - 200.0));
@@ -371,12 +732,13 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
     }
     if (p.model == 0 && !p.nodisk) {  // every disk with a surface pattern: each ring turns with the Kerr Omega(r) (inner rings faster)
       ImGui::Checkbox("play disk time", &st.disk_play); ImGui::SameLine(); ImGui::SetNextItemWidth(120); ImGui::SliderFloat("M/s", &st.disk_rate, 1.f, 100.f, "%.0f", ImGuiSliderFlags_Logarithmic);
+      time_hint(st.disk_rate);
       float t = float(p.disk_time); if (ImGui::SliderFloat("disk time (M)", &t, 0.f, 2000.f)) p.disk_time = t;
     }
     bool nd2 = p.nodoppler; if (ImGui::Checkbox("no Doppler", &nd2)) p.nodoppler = nd2;
   }
 
-  if (ImGui::CollapsingHeader("Camera and observer", ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (ImGui::CollapsingHeader("Camera and observer")) {
     float d = float(cam.dist), th = float(cam.theta_deg), ph = float(cam.phi_deg), fov = float(p.fov_deg);
     double dmin = 1.5, dmax = 2000.0;
     if (!p.wormhole) kcuda::camera_range(p, dmin, dmax, observer); else { dmin = 0.1; dmax = 60.0; }  // wormhole: |l| <= 60 rho, as the position slider and the wheel
@@ -393,21 +755,38 @@ Request draw(State& st, kcuda::Params& p, Camera& cam, std::string& observer, bo
     }
   }
 
-  if (ImGui::CollapsingHeader("Image")) {
+  if (ImGui::CollapsingHeader("Image, precision & optimizations")) {
+    {  // render resolution: the work is done at this size, the panel and HUD stay at window resolution
+      namespace R = bhs::resolution;
+      std::string items; for (int i = 0; i < R::kModes; ++i) { items += R::name(R::Mode(i)); items += '\0'; }
+      ImGui::Combo("render resolution", &st.res_mode, items.c_str());
+      if (st.res_mode == int(R::Mode::Custom)) ImGui::SliderInt("height (px)", &st.res_custom_h, 16, 2160);
+      ImGui::Checkbox("smooth scaling", &st.res_smooth);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: the image is scaled to the window with linear filtering; off: nearest neighbour (sharp pixels).");
+      if (perf.render_w > 0) ImGui::TextDisabled("rendering %d x %d, window %d x %d", perf.render_w, perf.render_h, perf.win_w, perf.win_h);
+    }
     float ex = float(std::log10(p.exposure)), sx = float(std::log10(p.sky_exposure)), bl = float(p.bloom);
     if (ImGui::SliderFloat("exposure (log10)", &ex, -1.5f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) p.exposure = std::pow(10.0, ex);
     if (ImGui::SliderFloat("sky exposure (log10)", &sx, -1.f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) p.sky_exposure = std::pow(10.0, sx);
     if (ImGui::SliderFloat("bloom", &bl, 0.f, 0.6f)) p.bloom = bl;
     int tm = int(p.tonemap); if (ImGui::Combo("tone mapping", &tm, "Reinhard\0ACES\0")) p.tonemap = tm ? kcuda::Tonemap::Aces : kcuda::Tonemap::Reinhard;
     bool cin = cinematic; if (ImGui::Checkbox("cinematic finish (aesthetic)", &cin)) rq.toggle_cinematic = true;
-    int pr = p.prec == kcuda::Precision::Double ? 1 : 0;
-    if (ImGui::Combo("precision", &pr, "float (real time)\0double\0")) { p.prec = pr ? kcuda::Precision::Double : kcuda::Precision::Float; p.tol = pr ? 1e-8 : 2e-5; }
+    int pr = p.prec == kcuda::Precision::Float ? 0 : p.prec == kcuda::Precision::Df64Mixed ? 1 : p.prec == kcuda::Precision::Df64 ? 2 : p.prec == kcuda::Precision::Mixed ? 3 : 4;
+    if (ImGui::Combo("precision", &pr, "float (real time)\0df64-mixed (fast EFT)\0df64 (full EFT)\0mixed\0double\0")) {
+      p.prec = pr == 0 ? kcuda::Precision::Float : pr == 1 ? kcuda::Precision::Df64Mixed : pr == 2 ? kcuda::Precision::Df64 : pr == 3 ? kcuda::Precision::Mixed : kcuda::Precision::Double;
+      p.tol = (p.prec == kcuda::Precision::Float) ? 2e-5 : 1e-8;
+    }
+    ImGui::Checkbox("wavefront split-phase kernel", &p.wavefront);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Split-phase SoA wavefront kernel with warp compaction (eliminates register spill in df64/df64-mixed thin-disk mode).");
+    ImGui::Checkbox("adaptive 2x2 quad refinement", &p.adaptive);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("In multi-sample renders (samples > 4), trace 4 base samples everywhere and refine only high-contrast/caustic 2x2 quads.");
   }
 
   if (ImGui::CollapsingHeader("Help")) {
     ImGui::TextWrapped("Mouse: drag to orbit the camera; wheel = distance. Everything else is in this panel. Shortcuts: F1 hides it, F flies the ship, Esc quits.");
     ImGui::TextWrapped("The coloured label says what is observed, what is model-dependent, what is hypothetical and what is aesthetic (notes/physics/26-realistic-naked-eye-views.md).");
   }
+  kcuda::reconcile_metric(p, metric_before);  // here and not inside a widget: spin has two sliders and a collapsed header runs no code
   ImGui::End();
   return rq;
 }

@@ -6,7 +6,7 @@ status: done (E4 part 2): GPU X-ray view, bolometric, Kerr only
 # Lamppost X-ray view (E4 part 2)
 
 Code: `apps/v4_0-metric-api` (`render.cu` `ensure_lp`, `lp_log10e`, `xray_rgb`; `interfaces.cuh` `ThinDisk::shade`), table in `core/include/bhs/lamppost.hpp` (`log_table`).
-Physics of the profile: note 39. **Decision (André, 2026-11-18): bolometric reflected intensity** (no power-law band, no invented reflection fraction).
+Physics of the profile: note 39. **Decision (the author, 2026-11-18): bolometric reflected intensity** (no power-law band, no invented reflection fraction).
 
 ## What is drawn
 
@@ -81,7 +81,7 @@ Not done: the plunging gas is Kerr-equatorial only (as everything in this view);
 
 ## S3: power-law band and reflection fraction (2026-11-18)
 
-`--lamppost-gamma G` (default 2) and `--lamppost-refl R` (default 0 = geometric); UI sliders. The second spectral treatment André asked for, on top of the bolometric one.
+`--lamppost-gamma G` (default 2) and `--lamppost-refl R` (default 0 = geometric); UI sliders. The second spectral treatment the author asked for, on top of the bolometric one.
 
 **Model** (relxill-like lamppost, grey albedo): the corona emits N(E) ∝ E^−Γ isotropically. In the disk frame the spectrum is blueshifted by g_sd = E_gas/E_source: `N_d(E) = ε_N g_sd^(Γ−1) E^−Γ` (photon number is conserved, `N_d(E) dE = N_s(E/g) d(E/g)`). Energy flux density per energy `F_E = E N_d ∝ ε_N g_sd^(Γ−1) E^(1−Γ)`. Reflected, isotropic: `I_em(E) = (albedo/π) F_E`. Seen from the camera, `I_E/E³` is invariant: `I_E,obs(E) = g³ I_em(E/g) = ε(r) g^(2+Γ) E^(1−Γ)`, with `ε(r) = ε_N <g_sd^(Γ−1)>` (the table's `eps_e`).
 

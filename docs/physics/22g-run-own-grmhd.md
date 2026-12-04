@@ -5,7 +5,7 @@ created: 2026-11-12
 
 # v2.2g — Running our own GRMHD on an RTX 5080: what the sources say
 
-André's option 3 (2026-11-12). Research done by a subagent that **read the code** (clones in `/tmp`, nothing compiled or executed) and the web. Everything marked "inference" is not measured. Continues from [22f-b-grmhd-reader](22f-b-grmhd-reader.md); sources in [references](../REFERENCES.md).
+The author's option 3 (2026-11-12). Research done by a subagent that **read the code** (clones in `/tmp`, nothing compiled or executed) and the web. Everything marked "inference" is not measured. Continues from [22f-b-grmhd-reader](22f-b-grmhd-reader.md); sources in [references](../REFERENCES.md).
 
 ## Summary
 | | KHARMA | AthenaK |
@@ -48,7 +48,7 @@ Input `gr_fm_torus_mad_8_4.athinput` reduced to 4 refinement levels (copy in `da
 - The original input (9 levels, 4096 blocks of 8³) **does not fit** in 16 GB in double: with `nghost=4` each 8³ block has 16³ cells with ghosts (ratio 8×) and it fails to allocate 9.8 GiB (`prim`).
 - **Float not measured**: `-DAthena_SINGLE_PRECISION=ON` does not compile upstream. I fixed 1 error (`std::min(Real, double)` in `diffusion/viscosity.cpp`), but another appeared (`eos/primitive-solver/eos_compose.cpp`, `double*` pointers to `Real*`). I stopped there: the option is not maintained and patching modules the torus does not use is not a good direction. To be measured only if it pays off.
 - Estimate (script `code/tools/exp/athenak_cost.py`): original input, dt = 0.3·dx_fine = 0.0375 M, 2.1 M cells, no *local time stepping*. T = 10⁴ M = 2.67e5 cycles = 5.6e11 zone-cycles = **18.6 h at 8.35 Mzcps** (49 h at the small mesh's rate); T = 2·10⁴ M = 37 h. It assumes the large mesh keeps 8.35 Mzcps (not measured) and does not fit in double without larger blocks.
-- Conclusion: **running a full MAD on the 5080 is possible but is a project of days, not minutes**, and at low resolution (8 cells/M at the horizon). Realistic option: SANE or a low-resolution MAD, ~10⁴ M, double, left running overnight; or reuse the Illinois snapshots. Decision for André.
+- Conclusion: **running a full MAD on the 5080 is possible but is a project of days, not minutes**, and at low resolution (8 cells/M at the horizon). Realistic option: SANE or a low-resolution MAD, ~10⁴ M, double, left running overnight; or reuse the Illinois snapshots. Decision for the author.
 
 ## Update 2026-11-13: AthenaK in float (work of a second AI agent), evaluated
 The agent left in the clone (`data/athenak`, outside this repository) 16 modified files and a `build_f/` (`Athena_SINGLE_PRECISION=ON`, BLACKWELL120) that compiles. Changes: `Real(...)` literals and `SIGN`/`ONE_3RD` etc. in `athena.hpp`, `cartesian_ks.hpp`, `eos*.hpp`, `hlle_grmhd.hpp`, `gr_torus.cpp`; `tol = 1e-6f` in the c2p with `SINGLE_PRECISION_ENABLED`; `floor_den = 1e-30f`; nuclear EOS tables (`eos_compose`) kept in `double*`; `pow(r,3)` → `r*r*r`. Mechanical and without changing the physics in double (my `viscosity.cpp` is there too).
@@ -85,7 +85,7 @@ Repetitions of the stock MAD (16³) with history and fine dumps, float against d
 - **Mitigations tried (3), all failed** (NaN at t ≈ 36–42 M): (1) `flux_excise_r = 1.3`; (2) `flux_excise_r` and `rexcise` (now read from the input, local patch) = 1.3 (still inside the horizon, r_H ≈ 1.35). The trigger at ~36 M is the same in all, so it does not depend on the excision radius.
 - Hypotheses to test: reset B = 0 on the excised faces; compile only the metric/c2p in double (mixed float); floors in `ideal_c2p_mhd.hpp`.
 
-**Verdict**: AthenaK's float is not usable on the stock MAD without additional investigation work; the 5.6× does not apply. Decision (André): proceed with the 10⁴ M run **in double** (16³ blocks, ~19 h).
+**Verdict**: AthenaK's float is not usable on the stock MAD without additional investigation work; the 5.6× does not apply. Decision (the author): proceed with the 10⁴ M run **in double** (16³ blocks, ~19 h).
 
 ### 10⁴ M run in double (started 2026-11-13 14:14 WET)
 
@@ -118,3 +118,18 @@ Repetitions of the stock MAD (16³) with history and fine dumps, float against d
 **Conclusion:** the **localised cause** is the numerical growth of the magnetic field B **inside the excised region** (r_KS ≤ 1, ρ at the floor): letting it evolve in float produces the NaN at t ≈ 36 M; freezing the faces there (`tools/exp/athenak_freeze_excised_B.patch`, only 3 *guards* in `mhd_ct.cpp`) avoids the NaN **up to 1000 M in both variants** and leaves the global diagnostics equal to the double (Φ at 12 and 24 M to 0.3 %; ṁ(12) to 0.3 %; ṁ(1.3) to ≤ 1.6 % with r ≤ 1, up to 20 % with r ≤ 0.85). **To be resolved:** Φ(1.3 M) (absolute magnetic flux ∫|B^r| at the surface r = 1.3, hence inside the horizon) stays 8–33× above the double in both variants; I do not know whether it is float B^r noise near the boundary (the integrand is an absolute value) or a real accumulation. It is also not tested for 10⁴ M. **Decision:** do not use float to extract fluxes near the horizon without further validation; the project's 10⁴ M run remains the **double** one (data of the video and the images). The NaN **does not affect the interactive app**: the app reads ready-made dumps and was audited separately (`27-float-robustness.md`).
 
 **Update 2026-11-18:** `--electrons rhigh` now follows the EHT convention (see [41](41-ipole-comparison.md)); the M87* scenario is recalibrated to `M_unit = 8.589e24 g` (0.5001 Jy, ring 37.8 µas). The numbers above are for the old convention (`--electrons rhigh-single`).
+
+
+## Update 2026-11-22: is the run really MAD? (horizon magnetic flux from the history files, no GPU)
+The AthenaK user history (`torus.user.hst`, from `src/pgen/fluids/gr_torus.cpp`) already writes `mdot_R` and `phi_R` at R = 1.3, 12, 24, where `phi` = ½ ∮ |b^r u^t − b^t u^r| √−g dΩ (the hemisphere-normalised horizon flux of Porth et al. 2019; field in Heaviside–Lorentz units, `Pb = b²/2`). R = 1.3 lies inside the horizon (r+ = 1.348) and outside the excision radius (1.0), and the flux through a sphere does not depend on R. The normalised flux φ = Φ_BH/√Ṁ, from the 1001 history rows (script in the session scratchpad; five lines of Python):
+
+| window (M) | MAD (`run_d/T10k_d`) | SANE (`run_sane`) | tilt 15° (`run_tilt15`) |
+|---|---|---|---|
+| 1000–2000 | 0.9 | 1.8 | 1.4 |
+| 2000–4000 | 9.0 ± 2.7 | 2.6 ± 0.4 | 2.1 ± 0.2 |
+| 4000–6000 | 16.3 ± 1.3 | 2.2 ± 0.3 | 2.8 ± 0.3 |
+| 6000–8000 | 15.6 ± 3.4 | 1.7 ± 0.1 | 2.8 ± 0.4 |
+| 8000–10000 | 13.1 ± 2.2 | 1.7 ± 0.1 | 1.9 ± 0.2 |
+| t ≥ 5000 mean | **14.9** (median 15.0, max 21.7) | **1.7** | **2.5** |
+
+Reading: with the critical value φ_max ≈ 15 of Porth et al. 2019 for a = 0.9375 in these units (≈ 50 in Gaussian units, Tchekhovskoy et al. 2011), the stock MAD run **is magnetically arrested** from t ≈ 4000 M (saturated at ~15–16, fluctuating by ±2–3, drifting to ~13 at the end); our SANE and tilted runs stay at φ ≈ 2 ("a few"), as the benchmark SANE of Porth et al. (φ ≈ 2). Limits: one realisation each; Ṁ and Φ are noisy so the ± are the scatter of φ(t) in each window, not an error bar; the MAD run uses Γ = 13/9 (stock input), the SANE benchmark of the literature uses 4/3.

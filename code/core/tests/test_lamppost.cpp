@@ -200,7 +200,7 @@ TEST_CASE("lamppost: gas four-velocity is normalised (u.u = -1), circular outsid
       // independent: u^t, u^phi from the covariant (E, L) through the inverse metric; u^r from the normalisation
       const double ut2 = m.itt * (-g.E) + m.itp * g.L, up2 = m.itp * (-g.E) + m.ipp * g.L;
       CHECK(g.ut == doctest::Approx(ut2).epsilon(1e-9));
-      CHECK(g.uphi == doctest::Approx(up2).epsilon(1e-9));
+      CHECK(g.uphi == doctest::Approx(up2).epsilon(1e-9).scale(0));
       const double rest = -1.0 - (m.gtt * ut2 * ut2 + 2.0 * m.gtp * ut2 * up2 + m.gpp * up2 * up2);
       CHECK(g.ur * g.ur == doctest::Approx(rest / m.grr).epsilon(1e-6).scale(1e-9));
     }
@@ -271,10 +271,10 @@ TEST_CASE("lamppost: band weight g_sd^(Gamma-1): Gamma = 2 is the energy emissiv
   REQUIRE(t2.r.size() == t1.r.size());
   REQUIRE(t2.r.size() == t3.r.size());
   for (size_t i = 0; i < t2.r.size(); ++i) {
-    CHECK(t2.eps_e[i] == doctest::Approx(t2.eps_n[i] * t2.g[i]).epsilon(1e-12));
-    CHECK(t1.eps_e[i] == doctest::Approx(t1.eps_n[i]).epsilon(1e-12));
+    CHECK(t2.eps_e[i] == doctest::Approx(t2.eps_n[i] * t2.g[i]).epsilon(1e-12).scale(0));
+    CHECK(t1.eps_e[i] == doctest::Approx(t1.eps_n[i]).epsilon(1e-12).scale(0));
     CHECK(t3.eps_e[i] >= t3.eps_n[i] * t3.g[i] * t3.g[i] * (1.0 - 1e-12));  // <g^2> >= <g>^2
-    CHECK(t1.eps_n[i] == doctest::Approx(t2.eps_n[i]).epsilon(1e-12));      // the photon number does not depend on the spectrum
+    CHECK(t1.eps_n[i] == doctest::Approx(t2.eps_n[i]).epsilon(1e-12).scale(0));      // the photon number does not depend on the spectrum
   }
 }
 

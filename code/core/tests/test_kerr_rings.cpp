@@ -41,7 +41,7 @@ TEST_CASE("kerr lyapunov: ring ratios measured by integration match exp(-gamma) 
     for (int k = 5; k <= 7; ++k) {
       const double cur = boundary(k * M_PI) - Lc;
       INFO("a=" << cs.a << " pro=" << cs.pro << " k=" << k);
-      CHECK(cur / prev == doctest::Approx(std::exp(-gamma)).epsilon(0.03));
+      CHECK(cur / prev == doctest::Approx(std::exp(-gamma)).epsilon(0.03).scale(0));
       prev = cur;
     }
   }

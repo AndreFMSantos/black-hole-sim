@@ -10,7 +10,7 @@ TEST_CASE("nt: circular orbit E, L, Omega agree with the Schwarzschild closed fo
   for (double r : {7.0, 10.0, 40.0}) {
     const double ut = 1.0 / std::sqrt(1.0 - 3.0 / r);
     CHECK(nt::energy(r, 0.0) == doctest::Approx((1.0 - 2.0 / r) * ut).epsilon(1e-12));
-    CHECK(nt::omega(r, 0.0) == doctest::Approx(std::pow(r, -1.5)).epsilon(1e-12));
+    CHECK(nt::omega(r, 0.0) == doctest::Approx(std::pow(r, -1.5)).epsilon(1e-12).scale(0));
     CHECK(nt::ang_mom(r, 0.0) == doctest::Approx(r * r * nt::omega(r, 0.0) * ut).epsilon(1e-12));
   }
 }
@@ -25,19 +25,21 @@ TEST_CASE("nt: flux vanishes at the ISCO and is positive outside") {
 }
 
 TEST_CASE("nt: far from the hole the flux tends to the Newtonian 3 Mdot/(8 pi r^3) (1 - sqrt(r_in/r))") {
+  // the relativistic correction falls off only as r^-1/2: measured F/F_Newton - 1 = -4.8e-3 at r = 1e5, -4.8e-4 at 1e7 (a = 0)
   for (double a : {0.0, 0.9}) {
-    const double rin = kerr::isco(a), r = 1e5;
-    const double newton = 3.0 / (8.0 * M_PI * r * r * r) * (1.0 - std::sqrt(rin / r));
-    CHECK(nt::flux(r, a) == doctest::Approx(newton).epsilon(2e-3));
+    const double rin = kerr::isco(a);
+    auto excess = [&](double r) { return nt::flux(r, a) / (3.0 / (8.0 * M_PI * r * r * r) * (1.0 - std::sqrt(rin / r))) - 1.0; };
+    CHECK(std::abs(excess(1e7)) < 1e-3);
+    CHECK(excess(1e5) / excess(1e7) == doctest::Approx(10.0).epsilon(0.02).scale(0));
   }
 }
 
 TEST_CASE("nt: total luminosity equals the radiative efficiency 1 - E_isco (energy conservation)") {
   for (double a : {0.0, 0.5, 0.9, 0.998}) {
     const double eff = 1.0 - nt::energy(kerr::isco(a), a);
-    CHECK(nt::luminosity(a) == doctest::Approx(eff).epsilon(1e-5));
+    CHECK(nt::luminosity(a) == doctest::Approx(eff).epsilon(1e-5).scale(0));
   }
-  CHECK(1.0 - nt::energy(6.0, 0.0) == doctest::Approx(1.0 - std::sqrt(8.0 / 9.0)).epsilon(1e-12));  // 5.72 %
+  CHECK(1.0 - nt::energy(6.0, 0.0) == doctest::Approx(1.0 - std::sqrt(8.0 / 9.0)).epsilon(1e-12).scale(0));  // 5.72 %
 }
 
 TEST_CASE("nt: profile is normalised to a temperature maximum of 1 and zero at the ISCO") {

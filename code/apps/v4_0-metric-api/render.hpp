@@ -7,7 +7,7 @@
 
 namespace bhs::kcuda {
 
-enum class Precision { Double = 0, Float = 1, Mixed = 2 };
+enum class Precision { Double = 0, Float = 1, Mixed = 2, Df64 = 3, Df64Mixed = 4 };
 enum class Tonemap { Reinhard = 0, Aces = 1 };
 
 struct Params {
@@ -38,6 +38,7 @@ struct Params {
   double clamp_lum = 0;            // per-sample luminance clamp (fireflies); 0 = off
   Tonemap tonemap = Tonemap::Reinhard;
   double bloom = 0;                // bloom strength (0 = off)
+  double cine_glare = 0.10;        // the glare that --cinematic turns on; a preset may set its own
   // v0.8d: cinematic polish (only with --cinematic or explicit flags; 0 = off = v0.7d byte-identical)
   double glare = 0;                // fraction of the energy above the threshold redistributed into 6-point streaks
   // v2.6 aesthetic disk structure: arms (m, pitch in degrees, amplitude, pattern radius), rings with gaps, variable thickness (layer only)
@@ -59,6 +60,9 @@ struct Params {
   // v0.8c: OptiX denoiser (optional; between the HDR average and the bloom/tone mapping)
   bool denoise = false;            // --denoise optix
   bool denoise_albedo = false;     // albedo guide (normalised surface colour) for the denoiser
+  bool wavefront = false;          // Priority #3: split-phase wavefront kernel for ThinDisk
+  bool adaptive = false;           // Priority #4: 2x2 quad-compacted adaptive multi-sample refinement
+  double adaptive_tol = 0.012;     // luminance/chromaticity contrast threshold for adaptive quad refinement
   int sample_offset = 0;           // index of the 1st sample (>0: all jittered; for denoiser tests)             // varies the grain between frames (reproducible)
   double beaming = 1.0;            // g -> g^beaming in the disk intensity: 1 = physical, < 1 = AESTHETIC (cinematic)
   // v0.9a: disk spectrum and colour (default = v0.8 byte-identical)
@@ -74,6 +78,7 @@ struct Params {
   int vol_sub = 4;                 // transport sub-samples per accepted step (Hermite)
   // v0.9c: 3D turbulence, hot spot and flare (only in volume mode, --hr > 0); everything at 0 = v0.9b (equal to ~1e-6; only the thin disk --hr 0 is byte-identical)
   double turb = 0.0;               // lognormal amplitude of the turbulence (density * exp(a n - a^2 var / 2)); 0 = off
+  double disk_filaments = 0.0;     // 3D anisotropic sheared filaments + outer dark dust absorption (0 = off)
   // v2.4 thin-disk texture (Interstellar): multiscale filaments stretched in azimuth, sheared by Omega(r) with the disk time; 0 = original texture
   double tex_amp = 0.0, tex_fr = 60.0, tex_fphi = 6.0; int tex_oct = 5;
   double turb_scale = 2.0;         // cell size in units of the scale height H(r)
@@ -95,6 +100,20 @@ struct Params {
   // E2 jet walls, dual-cone model (--disk-model cones, model 5): Papoutsis, Bauboeck, Chang & Gammie 2023 (ApJ, arXiv:2212.06281). Optically thin,
   // frequency-independent j = r^-alpha [exp(-((theta - theta_c)/w)^2) + exp(-((theta - (pi - theta_c))/w)^2)] (alpha = 5, w = 1/128 rad in the paper),
   // gas in free fall (u_t = -1, u_theta = u_phi = 0), I = int g^3 j ds (J = j/nu^2 invariant). Kerr only. Display: log10 I in [cone_lo, cone_hi].
+  // Level A (debris, --disk-model debris, model 6): a cloud of test particles on Kerr geodesics binned into a 3D grid (debris_upload); optically thin,
+  // I = int g^3 j ds with j = debris_gain * (particle number density), the gas velocity of a cell = mean covariant 4-velocity of its particles. AESTHETIC: no pressure, no collisions.
+  double debris_gain = 1.0;
+  int debris_kind = 0;  // 0 ring, 1 tidal stream, 2 star cluster
+  int debris_n = 20000, debris_seed = 1, debris_nr = 128, debris_nth = 64, debris_nph = 256;  // number of particles; the grid the cloud is binned into
+  double debris_time = 0.0;  // coordinate time (M) at which the cloud is shown, from its initial state at t = 0
+  double debris_rin = 8.0, debris_rout = 20.0, debris_incl = 2.0, debris_speed = 0.0;  // ring / cluster radii, ring latitude and speed scatter
+  double debris_rp = 12.0, debris_ra0 = 100.0, debris_ra1 = 500.0;  // stream: periapsis and range of apoapsides
+  bool debris_retro = false;
+  bool debris_gridless = false;    // Priority #6 evolution: gridless 3D spatial-hash particle rendering with exact per-particle covariant 4-velocity
+  bool debris_rt = true;           // Phase 2: OptiX 9.1 RT Core custom-primitive BVH + GPU particle integration when gridless is enabled
+  bool debris_overlay = false;     // Overlay gridless SPH/debris shock clumps onto the 3D filamentary disk (model == 0)
+  std::string sph_debris_path;     // Optional C2 grsph_lab .bin snapshot to load as gridless debris particles
+  double debris_radius = 0.0;      // particle Gaussian radius at r = 10 M (0 = auto: 0.18 M at r = 10 M, scaling linearly with r)
   double cone_theta_deg = 30.0, cone_w = 1.0 / 128.0, cone_alpha = 5.0, cone_rout = 60.0, cone_lo = -6.0, cone_hi = -1.0;
   // E4 X-ray lamppost (--disk-model lamppost, thin disk, Kerr only): a static point source on the axis at BL radius lp_h illuminates the disk; the disk re-emits the reflected light
   // isotropically, bolometric: I_obs = g^4 eps_E(r) (albedo / pi folded into the normalisation, max of eps_E = 1). eps_E(r) from the analytic oracle (core/include/bhs/lamppost.hpp).
@@ -128,7 +147,14 @@ struct Params {
   double grmhd_rcap = 60.0;        // v2.2f-d: radius beyond which the GRMHD ray marching skips (empty space; the emission ends at r ~ 30); measured in notes/physics/22f-b
   double grmhd_step = 0.05;        // GRMHD mode: maximum step along the ray = grmhd_step * r (M), the FMKS radial cell has r dX1 = 0.022 r; <= 2 M
   bool debug_null = false;         // test: check the photon null condition in KS in GRMHD mode
+  bool polarized = false;          // Phase 2: full 4-Stokes polarized GRRT (I, Q, U, V + Walker-Penrose parallel transport)
+  int pol_view = 0;                // Phase 3: 0 = Intensity I (T_b), 1 = Linear |P| (T_b), 2 = Circular V/I, 3 = Pol fraction |P|/I
   bool expose_physical = false;    // fixed exposure (reference: black body f = 1 at tpeak) instead of renormalised to each LUT
+  bool grmhd_optical = false;      // render GRMHD in visible-light blackbody + sky background instead of 230 GHz radio false-color
+};
+
+struct PolSummary {
+  double i_max = 0.0, m_net = 0.0, m_avg = 0.0, v_net = 0.0, beta2_abs = 0.0, beta2_arg_deg = 0.0;
 };
 
 struct Stats {
@@ -148,12 +174,16 @@ struct Timing {
 
 bool init(const std::string& sky_path, std::string& err);  // empty sky_path = no sky (black)
 bool has_sky();
+// Can this backend render these parameters? (CUDA: everything; Metal: only what its kernels implement, see apps/v4_0-metric-api-metal and combos.hpp). false + reason: callers refuse or grey out.
+bool supported(const Params& p, std::string& why);
 bool load_sky2(const std::string& path, std::string& err);  // 2nd sky (see Params::wormhole)
 void ntkn_batch(const Params& p, const std::vector<double>& rL, std::vector<double>& out);  // test: per (r, L) -> (normalised T_NT, g = redshift) with the disk/observer of Params (Kerr or Kerr-Newman)
 void wh_batch(const Params& p, const std::vector<double>& alphas, std::vector<double>& psi, std::vector<int>& side);  // test: wh_trace in float per alpha
 bool denoise_available();                       // compiled with OptiX?
 bool denoise_enable(const Params& p, std::string& err);  // creates the denoiser (once); false + err if unavailable
 void download_hdr(std::vector<float>& rgba);    // w*h*4: HDR average (after the denoiser, if active), before bloom/tone mapping
+void download_stokes(std::vector<float>& iquv);  // w*h*4: averaged Stokes (I, Q, U, V) in cgs intensity (when p.polarized)
+bool download_evpa_grid(int gx, int gy, std::vector<float>& iquv_grid, PolSummary& out);  // downsampled gx*gy Stokes grid + EHT metrics
 const char* denoise_version();
 bool denoise_image(const std::vector<float>& rgba_in, int w, int h, std::vector<float>& rgba_out, std::string& err);  // test: direct denoise of a host RGBA32F image
 void set_size(int w, int h);
@@ -195,11 +225,27 @@ void lamppost_batch(const Params& p, const std::vector<double>& r, std::vector<d
 void torus_batch(const Params& p, const std::vector<double>& rmuL, std::vector<TorusPoint>& out, bool fast = false);  // fast: the same code in float (production)  // (r, mu, L) -> gas state and emission (test); g = 1/e_emit (fictitious camera)
 bool grmhd_load(const std::string& path, std::string& err);  // loads a .bgm into 3D textures (trilinear, periodic phi)
 bool grmhd_loaded();
+// Level A: upload the debris grid (float4 A = (rho, rho u_t, rho u_r, rho u_theta), float4 B = (rho u_phi, 0, 0, 0); index (k * nth + j) * nr + i; ln r in [ln r_min, ln r_max], mu in [-mu_max, mu_max], phi periodic)
+bool debris_upload(const std::vector<float>& A, const std::vector<float>& B, int nr, int nth, int nph, double r_min, double r_max, double mu_max, std::string& err);
+bool debris_upload_gridless(const std::vector<float>& pos_inv2, const std::vector<float>& ucov,
+                            const std::vector<int>& cell_start, const std::vector<int>& cell_end,
+                            int nr, int nth, int nph, double r_min, double r_max, double mu_max, std::string& err);
+bool debris_rt_available();
+bool debris_upload_gridless_compact(const std::vector<float>& pos_inv2, const std::vector<float>& ucov,
+                                    const std::vector<int>& cell_indices, const std::vector<int>& cell_start, const std::vector<int>& cell_end,
+                                    int nr, int nth, int nph, double r_min, double r_max, double mu_max, std::string& err);
+bool debris_gpu_init_particles(const std::vector<double>& consts_packed, std::string& err);
+bool debris_gpu_advance_and_build_rt(double target_t, double r_min, double r_max, double mu_max, double rad_at_10M, std::string& err);
+bool debris_upload_rt(const std::vector<float>& pos_inv2, const std::vector<float>& ucov,
+                      double r_min, double r_max, double mu_max, std::string& err);
+bool debris_loaded();
+double debris_rmax();
 bool grmhd_load_next(const std::string& path, std::string& err);  // v4.0: second snapshot (t + dt, same grid) for the time interpolation
 void grmhd_prefetch(const std::string& path);                      // parse the snapshot after the next one on a worker thread (used by the next grmhd_load_next)
 void grmhd_advance();                                              // the second snapshot becomes the first (swap, no upload)
 void grmhd_set_blend(double tau, double dt_M, double pattern = 0.2);  // tau in [0,1] between the two snapshots (dt_M apart); tau < 0 = static first snapshot; pattern = pattern speed / Keplerian
 bool grmhd_has_next();
+bool grmhd_adopt_prefetch(const std::string& path);                 // O5c: the prefetched snapshot (if it is `path`) becomes the first one without a parse or an upload
 void grmhd_set_half(bool on);  // v2.2f-d: store the snapshot as 16-bit float textures (half the VRAM / bandwidth); applies to the next grmhd_load
 double grmhd_spin();
 // R_high electron temperature in the EHT convention: Theta_e = Theta_i * eht_theta_e_coef(gam) / (2 + R), with Theta_i = (gam - 1) u / rho of the snapshot

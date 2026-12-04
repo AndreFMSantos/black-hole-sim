@@ -7,7 +7,7 @@ status: CPU physics done and verified (E4 part 1); GPU emission model and UI X-r
 
 Code: `core/include/bhs/lamppost.hpp`, tests `core/tests/test_lamppost.cpp` (4 cases); it uses `kerr_analytic.hpp` (note 38). Source of the model: the relxill family
 (Dauser et al. 2013; Wilkins & Fabian 2012). **This is an X-ray phenomenon**: in visible light the corona is not seen. The honest product of this module is an emissivity
-profile / reflected-X-ray map, not "a prettier disk" (decided with André on 2026-11-17: an X-ray view, said so in the UI).
+profile / reflected-X-ray map, not "a prettier disk" (decided with the author on 2026-11-17: an X-ray view, said so in the UI).
 
 ## The model and the derivation (each factor tested)
 
@@ -51,4 +51,4 @@ Measured, 4000 samples, ~3.3 s per table (0.8 ms per photon):
 1. A GPU emission model that reads a table `ε(r)` (like the Novikov-Thorne LUT) and draws the reflected X-ray intensity `I_obs = g⁴ I_emit` with `I_emit ∝ ε_E(r) × albedo/π` on the thin disk; `--disk-model lamppost --lamppost-h H`.
 2. The UI: a scenario / disk type labelled as X-ray, with h and spin; the table is cached per (a, h, r_in) (3 s at 4000 samples; 1000 samples would be ~1 s).
 3. The disk inside the ISCO (plunging region) is not illuminated here (photons crossing the plane at r < r_in continue, as in `kerr::Disk`).
-4. Decisions for André: the spectral treatment (bolometric reflected intensity vs a power-law X-ray band with a reflection fraction), and whether to draw only the reflected image or also the direct corona (a point: no).
+4. Decisions for the author: the spectral treatment (bolometric reflected intensity vs a power-law X-ray band with a reflection fraction), and whether to draw only the reflected image or also the direct corona (a point: no).

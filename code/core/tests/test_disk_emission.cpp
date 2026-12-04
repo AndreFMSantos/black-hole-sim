@@ -47,7 +47,7 @@ TEST_CASE("emission: redshift scales the bolometric radiance as g^4 (I_nu / nu^3
     CHECK(Iobs == doctest::Approx(std::pow(g, 4) * Iem).epsilon(1e-4));
     // is the same as a hardened spectrum at T_obs = g T (v0.4 uses this identity)
     CHECK(emission::modified_planck_nu(2e15, g * T, f) ==
-          doctest::Approx(g * g * g * emission::modified_planck_nu(2e15 / g, T, f)).epsilon(1e-9));
+          doctest::Approx(g * g * g * emission::modified_planck_nu(2e15 / g, T, f)).epsilon(1e-9).scale(0));
   }
 }
 

@@ -94,6 +94,6 @@ TEST_CASE("torus: relativistic hydrostatic equilibrium d_a ln h = (1/2) u^mu u^n
 TEST_CASE("torus: ion temperature P/rho = (Gamma - 1)(h - 1)/Gamma, and the polytropic density exponent 1/(Gamma - 1)") {
   torus::Torus t; REQUIRE(torus::make(0.9, 7.0, 12.0, 4.0 / 3.0, t));
   const double h = t.enthalpy(9.0, M_PI / 2);
-  CHECK(t.theta_ion(9.0, M_PI / 2) == doctest::Approx((1.0 / 3.0) * (h - 1.0) / (4.0 / 3.0)).epsilon(1e-12));
+  CHECK(t.theta_ion(9.0, M_PI / 2) == doctest::Approx((1.0 / 3.0) * (h - 1.0) / (4.0 / 3.0)).epsilon(1e-12).scale(0));
   CHECK(t.density(9.0, M_PI / 2) == doctest::Approx(std::pow((h - 1.0) / (t.h_max - 1.0), 3.0)).epsilon(1e-12));  // 1/(Gamma-1) = 3
 }

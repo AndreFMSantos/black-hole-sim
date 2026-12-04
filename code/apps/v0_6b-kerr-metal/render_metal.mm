@@ -204,6 +204,9 @@ MetalKP make_kp(const Params& p) {
   k.l_min = float(lmin_v);
   k.tol = float(p.tol);
   k.r_far = float(p.r_far);
+  // v4.0 port: BHS_METAL_LEGACY=1 restores the pre-port integrator (A/B, bisection); BHS_RTAIL=R sets the O1 tail radius (default 100: the kernel uses max(R, 10 rout); 0 = off)
+  k.legacy = std::getenv("BHS_METAL_LEGACY") ? 1 : 0;
+  k.r_tail = std::getenv("BHS_RTAIL") ? float(std::atof(std::getenv("BHS_RTAIL"))) : 100.0f;
   k.tpeak = float(p.tpeak);
   auto f = [&](double x) { return std::pow(x, -3.0) * (1.0 - std::sqrt(rin_v / x)); };
   k.fnorm = float(f(49.0 / 36.0 * rin_v));
@@ -977,7 +980,8 @@ void grmhd_map_batch(const Params& p, const std::vector<double>& rmu, std::vecto
 
 void grmhd_null_batch(const Params& p, const std::vector<double>& rays, std::vector<double>& out) {
   const int n = int(rays.size() / 3);
-  MetalKP kp = make_kp(p);
+  Params q = p; q.debug_null = true;  // as the CUDA backend: this entry point always checks the null condition (fixes the selftest that returned 0)
+  MetalKP kp = make_kp(q);
   std::vector<float> hr(rays.size());
   for (size_t i = 0; i < rays.size(); ++i) hr[i] = float(rays[i]);
   id<MTLBuffer> bin = make_buf(hr.size() * sizeof(float)), bout = make_buf(n * sizeof(float));

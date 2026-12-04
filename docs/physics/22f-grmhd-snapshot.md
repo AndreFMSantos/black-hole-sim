@@ -5,7 +5,7 @@ created: 2026-11-12
 
 # v2.2f-a — The real Illinois GRMHD snapshot: format, conventions and reader plan
 
-André's option 1 (2026-11-12): explore the real GRMHD data before plugging it into the render. Sources and verification status in [references](../REFERENCES.md). Current radio mode: [22b-radio-torus](22b-radio-torus.md).
+The author's option 1 (2026-11-12): explore the real GRMHD data before plugging it into the render. Sources and verification status in [references](../REFERENCES.md). Current radio mode: [22b-radio-torus](22b-radio-torus.md).
 
 ## What was done
 1. The data page (`thz.astro.illinois.edu/v3_grmhd.html`) lists the files through JavaScript; the listing JSON (`fetch_files_v3_grmhd.php?flux=MAD&spin=0`) gave **1001 files per simulation, 144.04 MB each (≈144 GB per simulation)**. I downloaded **just one** (MAD, a = 0, frame 5500, 151 038 200 bytes) with `code/tools/fetch_grmhd.sh MAD 0 5500` into `data/illinois-grmhd-v3/MAD_a0/` inside the project (outside Git). The whole library is ≈1.4 TB: I will **not** download it; the plan is to work with one or a few snapshots.

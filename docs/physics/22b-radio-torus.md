@@ -5,7 +5,7 @@ created: 2026-11-12
 
 # v2.2b — Radio mode: Fishbone-Moncrief torus + thermal synchrotron
 
-André's decision (2026-11-12): keep **two separate modes**: the "optical" disk of v0.x/v0.9 (black body, colour) and a **radio** mode (synchrotron emission, brightness-temperature image, no sky), like the EHT images. This is the first step of the radio mode and the basis of the future GRMHD simulation reader (v2.2f). References and the verification status of each: [references](../REFERENCES.md).
+The author's decision (2026-11-12): keep **two separate modes**: the "optical" disk of v0.x/v0.9 (black body, colour) and a **radio** mode (synchrotron emission, brightness-temperature image, no sky), like the EHT images. This is the first step of the radio mode and the basis of the future GRMHD simulation reader (v2.2f). References and the verification status of each: [references](../REFERENCES.md).
 
 `--disk-model torus` (default `slab`: everything as before, `ctest`/regression byte-identical).
 

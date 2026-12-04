@@ -12,7 +12,7 @@ This repository holds only our own code, our own images and the scripts that fet
 | [Dear ImGui](https://github.com/ocornut/imgui) 1.93.0 | MIT | interactive panel; fetched by `code/tools/fetch_imgui.sh` |
 | Roboto Medium (shipped with Dear ImGui, `misc/fonts`) | Apache-2.0 | panel font, compiled into the binary from the fetched copy |
 | [NVIDIA OptiX headers](https://github.com/NVIDIA/optix-dev) 9.1.0 | NVIDIA SDK licence (accepted by whoever fetches them) | optional denoiser; fetched by `code/tools/fetch_optix.sh`, never committed |
-| [AthenaK](https://github.com/IAS-Astrophysics/athenak) (commit `c5a0d7f`) | BSD-3-Clause | our own GRMHD simulation; built and run from its repository, see [athenak/](athenak/README.md). Cite Stone et al. 2024, arXiv:2409.10384 |
+| [AthenaK](https://github.com/IAS-Astrophysics/athenak) (commit `c5a0d7f`) | BSD-3-Clause | our own GRMHD simulation; built and run from its repository, see [athenak/](athenak/README.md). Cite Stone et al. 2024, arXiv:2409.16053 |
 
 ## Data fetched by scripts (not redistributed here)
 
@@ -28,4 +28,4 @@ The physics follows published work, cited where it is used in the code and liste
 
 ## AI assistance
 
-Most of the code and notes were written with AI coding agents under the author's direction; every result was checked against an independent oracle (see the physics notes).
+Most of the code and notes were written with AI coding agents under the author's direction. Much of the physics is checked against independent oracles, but not all of it: what is checked against what, how tightly, and what is not checked is listed in [docs/theory/12-verification.md](docs/theory/12-verification.md).

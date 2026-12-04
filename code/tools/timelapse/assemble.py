@@ -36,16 +36,48 @@ def ship_line(meta):
     return f"max thrust {float(m.group(1)):.3f} c/M · max β {float(m.group(2)):.2f} · 32 samples per frame, physical motion blur" if m else ""
 
 
+def wrap_text(text, font_path, fontsize, max_px):
+    """Wrap text automatically so every line fits within max_px (uses PIL if available, else conservative char-width estimate)."""
+    try:
+        from PIL import ImageFont
+        fnt = ImageFont.truetype(font_path, fontsize)
+        measure = lambda s: fnt.getlength(s)
+    except Exception:
+        measure = lambda s: len(s) * fontsize * 0.56
+    if measure(text) <= max_px:
+        return text
+    # Prefer splitting at ' · ' boundaries first when possible, then by words
+    words = text.split(" ")
+    lines, cur = [], ""
+    for w in words:
+        cand = w if not cur else f"{cur} {w}"
+        if measure(cand) <= max_px:
+            cur = cand
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return "\n".join(lines)
+
+
 def clip(seg, d, W, H, out, threads, hdr=False):
     meta = json.loads((d / "meta.json").read_text()) if (d / "meta.json").exists() else {}
     meta["ship_line"] = ship_line(meta)
     title, tmpl = seg.title, seg.key
     key = tmpl.format(**meta) if "{" in tmpl else tmpl
-    (d / f"title.txt").write_text(title)
-    (d / f"key.txt").write_text(key)
+    fs1, fs2, x = round(H * 0.040), round(H * 0.026), round(W * 0.035)
+    max_w = W - 2 * x
+    title = wrap_text(title, FONT_B, fs1, max_w)
+    key = wrap_text(key, FONT_R, fs2, max_w)
+    (d / "title.txt").write_text(title)
+    (d / "key.txt").write_text(key)
+    n_t = title.count("\n") + 1
+    n_k = key.count("\n") + 1
+    y = round(H * 0.85) - (n_t - 1) * round(fs1 * 1.25) - (n_k - 1) * round(fs2 * 1.30)
     D = seg.dur
     alpha = f"if(lt(t,0.6),0,if(lt(t,1.4),(t-0.6)/0.8,if(lt(t,{D}-1.2),1,if(lt(t,{D}-0.4),({D}-0.4-t)/0.8,0))))"
-    fs1, fs2, x, y = round(H * 0.040), round(H * 0.026), round(W * 0.035), round(H * 0.85)
     box = "box=1:boxcolor=black@0.45:boxborderw=%d" % round(H * 0.012)
     # HDR: the text stays at 203 cd/m2 (graphics white, BT.2408): PQ code 0.5807 -> grey 0x94 (drawtext converts the RGB to limited-range YCbCr)
     fc1, fc2 = ("0x949494", "0x949494@0.92") if hdr else ("white", "white@0.92")
@@ -54,9 +86,12 @@ def clip(seg, d, W, H, out, threads, hdr=False):
         pre = f"scale={W}:{H}:flags=lanczos,zscale=rin=full:min=gbr:tin=bt470m:pin=bt709:r=tv:m=2020_ncl:t=smpte2084:p=bt2020:npl=203,format=yuv444p10le,"
     else:
         pre = f"scale={W}:{H}:flags=lanczos,format=yuv444p10le,"
-    vf = (pre +
-          f"drawtext=fontfile={FONT_B}:textfile={d / f'title.txt'}:expansion=none:fontcolor={fc1}:fontsize={fs1}:x={x}:y={y}:{box}:alpha='{alpha}',"
-          f"drawtext=fontfile={FONT_R}:textfile={d / f'key.txt'}:expansion=none:fontcolor={fc2}:fontsize={fs2}:x={x}:y={y + round(fs1 * 1.5)}:{box}:alpha='{alpha}',"
+    hud = ""
+    if (d / "hud.cmd").exists():  # true-scale HUD: one text per frame (sendcmd re-initialises drawtext@hud)
+        hud = (f"sendcmd=f={d / 'hud.cmd'},drawtext@hud=fontfile={FONT_R}:text=r:expansion=none:fontcolor={fc2}:fontsize={fs2}:x={x}:y={round(H * 0.06)}:{box},")
+    vf = (pre + hud +
+          f"drawtext=fontfile={FONT_B}:textfile={d / 'title.txt'}:expansion=none:fontcolor={fc1}:fontsize={fs1}:line_spacing={round(fs1 * 0.2)}:x={x}:y={y}:{box}:alpha='{alpha}',"
+          f"drawtext=fontfile={FONT_R}:textfile={d / 'key.txt'}:expansion=none:fontcolor={fc2}:fontsize={fs2}:line_spacing={round(fs2 * 0.25)}:x={x}:y={y + round(fs1 * 1.5) + (n_t - 1) * round(fs1 * 1.25)}:{box}:alpha='{alpha}',"
           f"format=yuv422p10le")
     tags = ["-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-color_range", "tv"] if hdr else []
     sh(["nice", "-n", "19", "ffmpeg", "-y", "-loglevel", "error", "-threads", threads, *src, "-vf", vf, "-r", S.FPS, "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", *tags, out])

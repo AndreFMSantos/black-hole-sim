@@ -1,16 +1,22 @@
 // v0.6b/v0.7d/v0.7e — Kerr on CUDA (RTX 5080). Same options as v0_6-kerr-cpu for direct comparison.
 // See --help. Modes: --shot (PNG), --video (mp4 via ffmpeg), --selftest, and (with none of these) the interactive window.
+#ifdef __APPLE__
+#include "../v4_0-metric-api-metal/gl_loader_mac.hpp"  // OpenGL 4.1 core on macOS (the frame comes from Metal; GL only presents it)
+#else
 #include "../v0_5-realtime-gpu/gl_loader.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
 #include <bhs/camera.hpp>
+#include <bhs/debris.hpp>
+#include <bhs/freefly.hpp>
+#include <bhs/resolution.hpp>
+#include <bhs/wormhole_orbit.hpp>
 #include <bhs/disk_emission.hpp>
 #include <bhs/grmhd.hpp>
 #include <bhs/sds.hpp>
-#ifdef BHS_IMGUI
-#include "ui.hpp"
-#endif
+#include "ui.hpp"  // plain data (ui::State, ui::FlightMap) is used by the render loop; the panel functions (ui.cpp) exist only with BHS_IMGUI
 #include <bhs/novikov_thorne_kn.hpp>
 #include <bhs/wormhole.hpp>
 #include <bhs/kerr.hpp>
@@ -35,11 +41,22 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <memory>
 #include <string>
 #include <vector>
 #include <random>
+
+// Limits of the GPU-vs-CPU selftests: the CUDA values compare FP64 with FP64. Apple GPUs have no FP64 (float inputs, df64 arithmetic), so the Metal build uses the
+// float-appropriate limit of the pre-v4.0 Metal app for each check. The CUDA build is unchanged.
+#ifdef BHS_BACKEND_METAL
+#define GPU_LIM(cuda_lim, metal_lim) (metal_lim)
+#define BHS_BACKEND_NAME "Metal"
+#else
+#define GPU_LIM(cuda_lim, metal_lim) (cuda_lim)
+#define BHS_BACKEND_NAME "CUDA"
+#endif
 #include <map>
 
 #include "denoise.hpp"
@@ -70,6 +87,10 @@ struct Cli {
   double disk_rate = 0;  // v0.9c: M of disk time per second of video (0 = stopped)
   // v1.0: offline routes
   std::string route_file, route_out, workdir, codec = "h265", route_shot, grmhd_file, route_exr, grmhd_next;
+  bool codec_set = false;
+  std::string batch_file;
+  bool batch_active = false;
+  std::string stokes_out;
   double grmhd_tau = 0.0, grmhd_dt = 2.0, grmhd_pat = 0.2;
   int chunk = 60, first = 0, last = -1, route_frame = 0, crf16 = 16;
   double shutter = 0.5;
@@ -77,6 +98,10 @@ struct Cli {
   // v0.8b: voo
   std::string mode = "orbit", start = "orbit";
   double timescale = 5.0, move_scale = 1.0;
+  bool fly_on = false; std::string fly_path; double fly_t = 0.0, fly_speed = 5.0; bool fly_scale = true, fly_face = false;  // --fly "dur:fwd,right,up,yaw,pitch,roll;..." --fly-t T --fly-speed S: scripted free-fly path (same rule as the UI free fly), the camera at time T
+  bool wh_orbit = false; double wh_orbit_v[4] = {8, -0.3, 0.2, 0.0}; double wh_tau = 0.0;  // --wh-orbit l0,beta_l,beta_perp[,incl_deg] --wh-tau T: free-fall wormhole orbit, the camera at proper time T looking along its velocity
+  std::string dump_frame;  // --dump-frame out.png: with --autoexit N, writes the window's last frame (image + panel + HUD as shown) and exits (Linux only; for tests)
+  int res_mode = 0, res_custom_h = 540;  // --res: interactive render resolution (bhs::resolution::Mode)
   bool hud = true, hud_offline = false;
   std::string hdr_out;  // --hdr out.pfm: HDR average (after the denoiser, before bloom/tone mapping)
   bool radio_cal = false, fit_ne0 = false;  // v2.2b3: radio-mode calibration report (flux in Jy, ring in uas); --fit-ne0 fits ne0 to the target flux
@@ -108,12 +133,14 @@ Modes:
 Scene (same as v0_6-kerr-cpu):  --w --h --a 0.9 --theta 80 --phi 0 --dist 40 --fov 40 --rin <isco> --rout 16 --tpeak 4200
                       --exposure 3 --sky-exposure 2 --nodisk --nodoppler --tol 1e-8 --sky map.exr --nosky
 Disk:       --profile nt|newtonian        Novikov-Thorne (2048-point LUT) by default; newtonian = v0.4-v0.6
-Flight (v0.8b): --mode orbit|flight   --start orbit|zamo|infall   --timescale 5 (M of proper time per real second)   --move-scale 0.5   --nohud
+Flight (v0.8b): --mode orbit|flight   --start orbit|zamo|infall   --timescale 5 (M of proper time per real second)   --move-scale 0.5   --res native|1080|720|0.5|0.25|<height> (interactive render resolution; the panel and HUD stay at window resolution)   --nohud
             Flight: mouse (drag) look, Q/E roll, W/S forward/back, A/D sideways, Space/Shift up/down, Ctrl brake, +/- acceleration,
             , . time scale, Z pause, H HUD, Backspace reset, F orbit/flight mode (the mouse wheel only works in orbit mode)
+            Free fly (panel button 'Free fly (no gravity)', every metric): W/S forward/back, A/D left/right, Space/Shift up/down, mouse look, Q/E roll, +/- speed, R face the hole, Backspace reset, F back to the orbit view;
+            pure x, y, z movement without gravity; the camera stops at the horizon; in the wormhole it flies through the throat (l changes sign).
 Observer:   --observer static|orbit|infall   |  --beta br,bth,bph  (velocity in c in the ZAMO frame)
             The disk gets aberration + Doppler (g * E'/E_zamo); the sky only aberration (no colour), as on the CPU.
-Precision:  --prec double|float|mixed [--tol]       (float: tol >= 2e-5; interactive: float by default)
+Precision:  --prec double|float|mixed|df64|df64-mixed [--tol]  (float: tol >= 2e-5; df64: ~48-bit EFT on FP32; interactive: float by default)
 Radio (v2.2b3): --emission dexter|leung  --theta-e-min T (default 0.3); --radio-cal --d-pc D [--flux-target Jy --fit-ne0] [--radio-out f.pfm]  total flux (Jy), peak I (Jy/uas^2), T_b and ring diameter (uas); with --fit-ne0 fits ne0 to the flux
 Image:      --samples N          jittered sub-pixel samples (R2 per quad, seed --seed); HDR mean, tone mapping afterwards
             --accum hdr|ldr      hdr (default) | ldr = Reinhard PER SAMPLE before averaging (same as the CPU SSAA)
@@ -126,6 +153,11 @@ Image:      --samples N          jittered sub-pixel samples (R2 per quad, seed -
             --disk-model grmhd --grmhd dump.bgm [--munit 1e26 --mbh 6.5e9 --electrons const|rhigh|rhigh-single|prop --ti-te 3 --rhigh 20 --th-e-ratio 1 --nu-ghz 230 --tb-range 8,11 --grmhd-sigma-cut 0|1|25]
                                  (v2.2f) GRMHD MODE: a real snapshot (tools/convert_grmhd.py) as 3D textures; n_e = rho rho_unit/(m_p + m_e), B = |b| B_unit; the spin comes from the dump;
                                  electrons const: Theta_e = Theta (m_p/m_e)/(1 + Ti/Te); rhigh (EHT/ipole convention): Theta_e = (m_p/m_e)(2/9)/((2/3) + R/3) u/rho, R = (R_high beta^2 + 1)/(1 + beta^2); rhigh-single: Theta (m_p/m_e)/(1 + R) (before 2026-11-18); prop: Theta_e = th-e-ratio Theta
+            --disk-model debris [--debris ring|stream|cluster --debris-n 20000 --debris-time T --debris-r rin,rout --debris-incl 2 --debris-speed 0 --debris-stream rperi,rapo_min,rapo_max --debris-retro --debris-gain G --debris-grid 128,64,256 --debris-seed S --sph-range lo,hi]
+                                 (Level A) a CLOUD OF TEST PARTICLES on exact Kerr geodesics (no pressure, no collisions: AESTHETIC gas), advanced to the coordinate time T and rendered optically thin, I = int g^3 j ds,
+                                 j = gain x number density, the velocity of a cell = mean of its particles. ring: near-circular orbits between rin and rout (latitude scatter --debris-incl deg); stream: bound orbits sharing the
+                                 periapsis rperi with apoapsides in [rapo_min, rapo_max] (a tidal stream; it precesses and spreads); cluster: isotropic bound orbits between rin and rout (all inclinations).
+                                 --debris-grid raises the resolution of the binning grid (offline: 192,64,512). False colour of log10 I in --sph-range. Kerr only.
             --disk-model cones [--cone-theta 30 --cone-width 0.0078125 --cone-alpha 5 --cone-rout 60 --cone-range -6,-1]
                                  (E2) jet walls, dual-cone model of Papoutsis et al. 2023: thin Gaussian ridges at theta_c and pi - theta_c, j ~ r^-alpha,
                                  free fall, optically thin, I = int g^3 j ds (frequency independent). Kerr only. False colour of log10 I
@@ -173,7 +205,8 @@ Image:      --samples N          jittered sub-pixel samples (R2 per quad, seed -
                                  with BHS_OPTIX (code/tools/fetch_optix.sh); default none; key N in the window   [--denoise-albedo: albedo guide]
             --sample-offset K    index of the 1st sample (K > 0: all jittered); --hdr out.pfm writes the HDR mean
             --cinematic          AESTHETIC PRESET (not physical): aces + bloom 0.12 + beaming 0.5 + clamp 50 + glare 0.10 + grain 0.025
-                                 + vignette 0.30 + chroma 0.003 (flags after the preset override it). The default look is the physical one.
+                                 + vignette 0.30 + chroma 0.003 (flags after the preset override it). The default look has none of these, but the thin disk still
+                                 carries a COSMETIC brightness pattern: --smooth-disk removes it.
 )");
 }
 
@@ -181,23 +214,192 @@ Image:      --samples N          jittered sub-pixel samples (R2 per quad, seed -
 static void apply_cinematic(kcuda::Params& p, bool on) {
   p.tonemap = on ? kcuda::Tonemap::Aces : kcuda::Tonemap::Reinhard;
   p.bloom = on ? 0.12 : 0; p.beaming = on ? 0.5 : 1.0; p.clamp_lum = on ? 50 : 0;
-  p.glare = on ? 0.10 : 0; p.grain = on ? 0.025 : 0; p.vignette = on ? 0.30 : 0; p.chroma = on ? 0.003 : 0;
+  p.glare = on ? p.cine_glare : 0; p.grain = on ? 0.025 : 0; p.vignette = on ? 0.30 : 0; p.chroma = on ? 0.003 : 0;
+}
+
+static void set_camera_basis(kcuda::Params& p, const bhs::whorbit::CameraBasis& b) {
+  p.fwd[0] = b.fwd.x; p.fwd[1] = b.fwd.y; p.fwd[2] = b.fwd.z; p.right[0] = b.right.x; p.right[1] = b.right.y; p.right[2] = b.right.z;
+  p.up[0] = b.up.x; p.up[1] = b.up.y; p.up[2] = b.up.z;
 }
 
 static bool parse_beta(const char* s, double b[3]) { return std::sscanf(s, "%lf,%lf,%lf", &b[0], &b[1], &b[2]) == 3; }
 
-static Cli parse(int argc, char** argv) {
-  Cli c;
+// Level A: the cloud behind --disk-model debris. Rebuilt when its specification changes (or the time goes backwards), advanced to p.debris_time, binned into the grid and uploaded;
+// sync() returns true when the grid on the GPU changed (the caller restarts the accumulation).
+struct DebrisSim {
+  std::vector<bhs::pilot::Pilot> cloud;
+  std::vector<double> key;
+  double t = 0.0;
+  bool built = false, uploaded = false;
+  std::vector<float> A, B;
+  std::string info, loaded_sph;
+  bool sync(const kcuda::Params& p, std::string& err) {
+    if (!p.sph_debris_path.empty()) {
+      if (built && loaded_sph == p.sph_debris_path && std::abs(key.back() - p.debris_radius) < 1e-9) return false;
+      FILE* f = std::fopen(p.sph_debris_path.c_str(), "rb");
+      if (!f) { err = "cannot open --sph-debris: " + p.sph_debris_path; return false; }
+      int n_raw = 0;
+      if (std::fread(&n_raw, sizeof(int), 1, f) != 1 || n_raw <= 0) { std::fclose(f); err = "invalid --sph-debris header"; return false; }
+      struct F4 { float x, y, z, w; };
+      std::vector<F4> raw(n_raw);
+      if (std::fread(raw.data(), sizeof(F4), size_t(n_raw), f) != size_t(n_raw)) { std::fclose(f); err = "truncated --sph-debris"; return false; }
+      std::fclose(f);
+      const double a = p.a;
+      const double r_min = std::max(1.0 + std::sqrt(std::max(0.0, 1.0 - a * a)) + 0.05, 1.95);
+      const double r_max = 45.0, mu_max = 0.97;
+      const int nr = 64, nth = 32, nph = 128, n_cells = nr * nth * nph;
+      const double l0 = std::log(r_min), dl = std::log(r_max / r_min);
+      std::vector<F4> kept;
+      kept.reserve(80000);
+      const int stride = std::max(1, n_raw / 80000);
+      for (int i = 0; i < n_raw; i += stride) {
+        const F4& q = raw[i];
+        const double r = std::sqrt(double(q.x) * q.x + double(q.y) * q.y + double(q.z) * q.z);
+        if (r > r_min && r < r_max && q.w > 1e-5f) kept.push_back(q);
+      }
+      const size_t N = kept.size();
+      std::vector<float> pos_inv2(4 * N), ucov(4 * N);
+      std::vector<int> counts(n_cells, 0), part_cid(N, -1);
+      for (size_t i = 0; i < N; ++i) {
+        const double x = kept[i].x, y = kept[i].y, z = kept[i].z, u_th = kept[i].w;
+        const double r = std::sqrt(x * x + y * y + z * z), mu = z / r;
+        if (std::abs(mu) >= mu_max) continue;
+        double ph = std::atan2(y, x); if (ph < 0.0) ph += 2.0 * M_PI;
+        const double ur = (std::log(r) - l0) / dl, um = (mu + mu_max) / (2.0 * mu_max);
+        if (ur < 0.0 || ur >= 1.0 || um < 0.0 || um >= 1.0) continue;
+        const int ib = std::min(nr - 1, std::max(0, int(ur * nr)));
+        const int jb = std::min(nth - 1, std::max(0, int(um * nth)));
+        const int kb = std::min(nph - 1, std::max(0, int((ph / (2.0 * M_PI)) * nph)));
+        const int cid = (kb * nth + jb) * nr + ib;
+        part_cid[i] = cid;
+        ++counts[cid];
+        const double rad = (p.debris_radius > 0.0 ? p.debris_radius : 0.14) * (r / 10.0) * (1.0 + 0.35 * std::min(2.0, std::sqrt(u_th * 200.0)));
+        pos_inv2[4 * i + 0] = float(x); pos_inv2[4 * i + 1] = float(y); pos_inv2[4 * i + 2] = float(z);
+        pos_inv2[4 * i + 3] = float(1.0 / (2.0 * rad * rad));
+        const double rs = std::sqrt(r), r32 = r * rs, r34 = rs * std::sqrt(rs);
+        const double den = std::max(0.05, r32 - 3.0 * rs + 2.0 * a);
+        const double sden = r34 * std::sqrt(den);
+        const double E_orb = (r32 - 2.0 * rs + a) / sden;
+        const double L_orb = (r * r - 2.0 * a * rs + a * a) / sden;
+        ucov[4 * i + 0] = float(-E_orb); ucov[4 * i + 1] = 0.f; ucov[4 * i + 2] = 0.f; ucov[4 * i + 3] = float(L_orb);
+      }
+      std::vector<int> cell_start(n_cells, 0), cell_end(n_cells, 0), cursor(n_cells, 0);
+      int total = 0;
+      for (int c = 0; c < n_cells; ++c) { cell_start[c] = total; cursor[c] = total; total += counts[c]; cell_end[c] = total; }
+      std::vector<int> cell_indices(total);
+      for (size_t i = 0; i < N; ++i) { if (part_cid[i] >= 0) cell_indices[cursor[part_cid[i]]++] = int(i); }
+      if (!kcuda::debris_upload_gridless_compact(pos_inv2, ucov, cell_indices, cell_start, cell_end, nr, nth, nph, r_min, r_max, mu_max, err)) return false;
+      loaded_sph = p.sph_debris_path;
+      key = {p.debris_radius};
+      built = true; uploaded = true;
+      char buf[256];
+      std::snprintf(buf, sizeof buf, "sph-debris (C2 shock overlay): %zu/%d active particles loaded from %s", N, n_raw, p.sph_debris_path.c_str());
+      info = buf;
+      return true;
+    }
+    const std::vector<double> k = {double(p.debris_kind), double(p.debris_n), double(p.debris_seed), p.debris_rin, p.debris_rout, p.debris_incl, p.debris_speed, p.debris_rp, p.debris_ra0, p.debris_ra1,
+                                   double(p.debris_retro), p.a, double(p.debris_nr), double(p.debris_nth), double(p.debris_nph), double(p.debris_gridless), double(p.debris_rt), p.debris_radius};
+    const double T = std::max(0.0, p.debris_time);
+    const bool use_gpu_rt = p.debris_gridless && p.debris_rt && kcuda::debris_rt_available();
+    bool rebuilt = false;
+    if (!built || k != key || (!use_gpu_rt && T < t - 1e-9)) {
+      const double a = p.a;
+      if (p.debris_kind == 0) {
+        bhs::debris::RingSpec rs; rs.a = a; rs.r_in = p.debris_rin; rs.r_out = p.debris_rout; rs.incl_sigma_deg = p.debris_incl; rs.speed_sigma = p.debris_speed; rs.prograde = !p.debris_retro;
+        cloud = bhs::debris::ring(rs, p.debris_n, uint32_t(p.debris_seed));
+      } else if (p.debris_kind == 1) {
+        bhs::debris::StreamSpec ss; ss.a = a; ss.r_peri = p.debris_rp; ss.r_apo_min = p.debris_ra0; ss.r_apo_max = p.debris_ra1; ss.prograde = !p.debris_retro;
+        cloud = bhs::debris::stream(ss, p.debris_n, uint32_t(p.debris_seed));
+      } else {
+        bhs::debris::ClusterSpec cs; cs.a = a; cs.r_min = p.debris_rin; cs.r_max = p.debris_rout;
+        cloud = bhs::debris::cluster(cs, p.debris_n, uint32_t(p.debris_seed));
+      }
+      if (use_gpu_rt) {
+        std::vector<double> packed(cloud.size() * 12);
+        for (size_t i = 0; i < cloud.size(); ++i) {
+          const auto st = cloud[i].state();
+          const auto& mc = cloud[i].consts();
+          const auto z = bhs::pilot::zamo(mc.a, st.r, st.theta);
+          const double gam = 1.0 / std::sqrt(std::max(1e-30, 1.0 - dot(st.beta, st.beta)));
+          const double pr = gam * st.beta.x * std::sqrt(z.Sigma / z.Delta);
+          const double pth = gam * st.beta.y * std::sqrt(z.Sigma);
+          const double vr = z.Delta * pr;
+          const double vmu = -std::sin(st.theta) * pth;
+          const double mu = std::cos(st.theta);
+          const double h0 = 0.02 / std::max(1.0, st.r);
+          double* q = &packed[12 * i];
+          q[0] = mc.a; q[1] = mc.E; q[2] = mc.L; q[3] = mc.Q;
+          q[4] = st.r; q[5] = vr; q[6] = mu; q[7] = vmu;
+          q[8] = st.phi; q[9] = st.t; q[10] = h0; q[11] = cloud[i].captured() ? 1.0 : 0.0;
+        }
+        if (!kcuda::debris_gpu_init_particles(packed, err)) return false;
+      }
+      key = k; t = 0.0; built = true; rebuilt = true;
+    }
+    const bool moved = use_gpu_rt ? (std::abs(T - t) > 1e-9) : (T > t + 1e-9);
+    if (moved && !use_gpu_rt) { bhs::debris::advance_to_time(cloud, T); t = T; }
+    if (!rebuilt && !moved && uploaded) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    bhs::debris::GridSpec gs;
+    gs.r_min = std::max(1.0 + std::sqrt(std::max(0.0, 1.0 - p.a * p.a)) + 0.05, 1.5);
+    gs.r_max = std::max({60.0, 1.2 * p.debris_rout, p.debris_kind == 1 ? 1.1 * p.debris_ra1 : 0.0});
+    if (p.debris_kind == 2) gs.mu_max = 1.0;  // a cluster fills the sphere, poles included (until 2026-11-20 mu_max was 0.97 and left an empty cone of 14 degrees at each pole)
+    char buf[256];
+    if (use_gpu_rt) {
+      if (!kcuda::debris_gpu_advance_and_build_rt(T, gs.r_min, gs.r_max, gs.mu_max, p.debris_radius, err)) return false;
+      t = T;
+      uploaded = true;
+      std::snprintf(buf, sizeof buf, "debris (OptiX RT + GPU orbits): %s, %zu particles at t = %g M (%.1f ms)",
+                    p.debris_kind == 0 ? "ring" : p.debris_kind == 1 ? "stream" : "cluster",
+                    cloud.size(), t, 1000.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    } else if (p.debris_gridless) {
+      gs.nr = 64; gs.nth = 32; gs.nph = 128;
+      auto gc = bhs::debris::build_gridless_compact(cloud, gs, p.debris_radius);
+      if (!kcuda::debris_upload_gridless_compact(gc.pos_inv2, gc.ucov, gc.cell_indices, gc.cell_start, gc.cell_end, gs.nr, gs.nth, gs.nph, gs.r_min, gs.r_max, gs.mu_max, err)) return false;
+      uploaded = true;
+      std::snprintf(buf, sizeof buf, "debris (gridless compact CSR): %s, %zu/%zu active particles at t = %g M (%zu cell refs in %dx%dx%d buckets, %.0f ms)",
+                    p.debris_kind == 0 ? "ring" : p.debris_kind == 1 ? "stream" : "cluster",
+                    gc.active_particles, cloud.size(), t, gc.cell_indices.size(), gs.nr, gs.nth, gs.nph,
+                    1000.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    } else {
+      gs.nr = p.debris_nr; gs.nth = p.debris_nth; gs.nph = p.debris_nph;
+      auto g = bhs::debris::deposit(cloud, gs);
+      if (p.debris_kind == 2) { bhs::debris::fold_edges(g); bhs::debris::smooth_polar(g); }  // the edge nodes get half the weight: double them; polar rows: average over phi
+      const size_t N = g.rho.size();
+      A.assign(4 * N, 0.f); B.assign(4 * N, 0.f);
+      double mass = 0;
+      for (size_t i = 0; i < N; ++i) { A[4 * i] = g.rho[i]; A[4 * i + 1] = g.ut[i]; A[4 * i + 2] = g.ur[i]; A[4 * i + 3] = g.uth[i]; B[4 * i] = g.uph[i]; mass += g.rho[i]; }
+      if (!kcuda::debris_upload(A, B, gs.nr, gs.nth, gs.nph, gs.r_min, gs.r_max, gs.mu_max, err)) return false;
+      uploaded = true;
+      std::snprintf(buf, sizeof buf, "debris: %s, %zu particles (%.0f binned) at t = %g M, grid %dx%dx%d in [%.2f, %.1f] M, binned and uploaded in %.0f ms", p.debris_kind == 0 ? "ring" : p.debris_kind == 1 ? "stream" : "cluster",
+                    cloud.size(), mass, t, gs.nr, gs.nth, gs.nph, gs.r_min, gs.r_max, 1000.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    info = buf;
+    return true;
+  }
+};
+
+static void clamp_float_tol(kcuda::Params& p) {
+  if (p.prec == kcuda::Precision::Float && p.tol < 1e-6) {
+    std::printf("warning: tol %g is unreachable in float; using 2e-5\n", p.tol);
+    p.tol = 2e-5;
+  }
+}
+
+static void apply_args(int argc, const char* const* argv, Cli& c) {
   for (int i = 1; i + 1 < argc; ++i)  // presets first, so that the explicit flags override them
     if (std::strcmp(argv[i], "--preset") == 0) {
       if (std::strcmp(argv[i + 1], "interstellar") == 0) { kcuda::apply_preset_interstellar(c.p); c.cinematic = true; apply_cinematic(c.p, true); }
-      else { std::fprintf(stderr, "--preset: interstellar\n"); std::exit(1); }
+      else if (std::strcmp(argv[i + 1], "cinematic2") == 0) { kcuda::apply_preset_cinematic2(c.p); c.cinematic = true; apply_cinematic(c.p, true); }
+      else if (std::strcmp(argv[i + 1], "interstellar3d") == 0) { kcuda::apply_preset_interstellar3d(c.p); c.cinematic = true; apply_cinematic(c.p, true); }
+      else { std::fprintf(stderr, "--preset: interstellar | cinematic2 | interstellar3d\n"); std::exit(1); }
     }
   auto& p = c.p;
   for (int i = 1; i < argc; ++i) {
     auto is = [&](const char* k) { return std::strcmp(argv[i], k) == 0 && i + 1 < argc; };
     auto flag = [&](const char* k) { return std::strcmp(argv[i], k) == 0; };
     if (is("--shot")) c.shot = argv[++i];
+    else if (is("--batch")) c.batch_file = argv[++i];
     else if (is("--video")) c.video = argv[++i];
     else if (is("--clip")) c.clip = argv[++i];
     else if (is("--fps")) c.fps = std::atoi(argv[++i]);
@@ -206,6 +408,19 @@ static Cli parse(int argc, char** argv) {
     else if (is("--mode")) c.mode = argv[++i];
     else if (is("--start")) c.start = argv[++i];
     else if (is("--timescale")) c.timescale = std::atof(argv[++i]);
+    else if (is("--dump-frame")) c.dump_frame = argv[++i];
+    else if (is("--wh-orbit")) { c.wh_orbit = true; c.wh_orbit_v[3] = 0.0; if (std::sscanf(argv[++i], "%lf,%lf,%lf,%lf", &c.wh_orbit_v[0], &c.wh_orbit_v[1], &c.wh_orbit_v[2], &c.wh_orbit_v[3]) < 3) { std::fprintf(stderr, "--wh-orbit l0,beta_l,beta_perp[,incl_deg]\n"); std::exit(1); } }
+    else if (is("--fly")) { c.fly_on = true; c.fly_path = argv[++i]; }
+    else if (is("--fly-t")) c.fly_t = std::max(0.0, std::atof(argv[++i]));
+    else if (is("--fly-speed")) c.fly_speed = std::max(0.0, std::atof(argv[++i]));
+    else if (is("--fly-noscale")) c.fly_scale = false;
+    else if (is("--fly-face")) c.fly_face = true;  // the view stays locked on the hole (the UI's R key every step): right/up then circle it, fwd approaches
+    else if (is("--wh-tau")) c.wh_tau = std::atof(argv[++i]);
+    else if (is("--res")) {  // native | 1080 | 720 | 0.5 | 0.25 | <height in px>
+      const std::string v = argv[++i];
+      if (v == "native") c.res_mode = 0; else if (v == "1080") c.res_mode = 1; else if (v == "720") c.res_mode = 2; else if (v == "0.5") c.res_mode = 3; else if (v == "0.25") c.res_mode = 4;
+      else { const int hpx = std::atoi(v.c_str()); if (hpx < 16) { std::fprintf(stderr, "--res native|1080|720|0.5|0.25|<height >= 16>\n"); std::exit(1); } c.res_mode = 5; c.res_custom_h = hpx; }
+    }
     else if (is("--move-scale")) c.move_scale = std::min(1.0, std::max(0.1, std::atof(argv[++i])));
     else if (is("--denoise")) {
       const std::string d = argv[++i];
@@ -264,7 +479,7 @@ static Cli parse(int argc, char** argv) {
     else if (is("--beaming")) p.beaming = std::atof(argv[++i]);
     else if (is("--riaf")) { if (std::sscanf(argv[++i], "%lf,%lf,%lf,%lf", &p.riaf_pn, &p.riaf_pt, &p.riaf_hr, &p.riaf_xi) != 4) { std::fprintf(stderr, "--riaf pn,pt,hr,xi\n"); std::exit(1); } }  // v4.0: n_e ~ r^-pn, Theta_e ~ r^-pt, H/r = hr, Omega = xi Omega_K
     else if (is("--riaf-rout")) p.riaf_rout = std::max(10.0, std::atof(argv[++i]));
-    else if (is("--disk-model")) { const char* m = argv[++i]; p.model = std::strcmp(m, "torus") == 0 ? 1 : std::strcmp(m, "grmhd") == 0 ? 2 : std::strcmp(m, "riaf") == 0 ? 3 : std::strcmp(m, "spherical") == 0 ? 4 : std::strcmp(m, "cones") == 0 ? 5 : 0; if (std::strcmp(m, "lamppost") == 0 && !(p.lp_h > 0.0)) p.lp_h = 6.0; }
+    else if (is("--disk-model")) { const char* m = argv[++i]; p.model = std::strcmp(m, "torus") == 0 ? 1 : std::strcmp(m, "grmhd") == 0 ? 2 : std::strcmp(m, "riaf") == 0 ? 3 : std::strcmp(m, "spherical") == 0 ? 4 : std::strcmp(m, "cones") == 0 ? 5 : std::strcmp(m, "debris") == 0 ? 6 : 0; if (std::strcmp(m, "lamppost") == 0 && !(p.lp_h > 0.0)) p.lp_h = 6.0; }
     else if (is("--lamppost-h")) p.lp_h = std::atof(argv[++i]);
     else if (flag("--lamppost-plunge")) p.lp_plunge = true;
     else if (is("--lamppost-gamma")) { p.lp_gamma = std::atof(argv[++i]); if (!(p.lp_gamma > 0.5 && p.lp_gamma < 5.0)) { std::fprintf(stderr, "--lamppost-gamma G: photon index, 0.5 < G < 5 (typical 1.6-2.2; 2 = bolometric)\n"); std::exit(1); } }
@@ -275,6 +490,23 @@ static Cli parse(int argc, char** argv) {
     else if (is("--cone-width")) p.cone_w = std::atof(argv[++i]);
     else if (is("--cone-alpha")) p.cone_alpha = std::atof(argv[++i]);
     else if (is("--cone-rout")) p.cone_rout = std::atof(argv[++i]);
+    else if (is("--debris")) { const std::string k = argv[++i]; if (k == "ring") p.debris_kind = 0; else if (k == "stream") p.debris_kind = 1; else if (k == "cluster") p.debris_kind = 2; else { std::fprintf(stderr, "--debris ring|stream|cluster\n"); std::exit(1); } }
+    else if (is("--debris-n")) p.debris_n = std::max(1, std::atoi(argv[++i]));
+    else if (is("--debris-time")) p.debris_time = std::max(0.0, std::atof(argv[++i]));  // coordinate time t (M) at which the cloud is shown, from its initial state at t = 0
+    else if (is("--debris-r")) { if (std::sscanf(argv[++i], "%lf,%lf", &p.debris_rin, &p.debris_rout) != 2 || !(p.debris_rin > 1.5 && p.debris_rout >= p.debris_rin)) { std::fprintf(stderr, "--debris-r r_in,r_out (1.5 < r_in <= r_out)\n"); std::exit(1); } }
+    else if (is("--debris-incl")) p.debris_incl = std::max(0.0, std::atof(argv[++i]));  // ring: latitude scatter (deg)
+    else if (is("--debris-speed")) p.debris_speed = std::max(0.0, std::atof(argv[++i]));  // ring: relative speed scatter
+    else if (is("--debris-stream")) { if (std::sscanf(argv[++i], "%lf,%lf,%lf", &p.debris_rp, &p.debris_ra0, &p.debris_ra1) != 3 || !(p.debris_rp > 2.0 && p.debris_ra0 > p.debris_rp && p.debris_ra1 >= p.debris_ra0)) { std::fprintf(stderr, "--debris-stream rperi,rapo_min,rapo_max\n"); std::exit(1); } }
+    else if (is("--debris-grid")) { if (std::sscanf(argv[++i], "%d,%d,%d", &p.debris_nr, &p.debris_nth, &p.debris_nph) != 3 || p.debris_nr < 8 || p.debris_nth < 8 || p.debris_nph < 8 || p.debris_nr * p.debris_nth * p.debris_nph > 40000000) { std::fprintf(stderr, "--debris-grid nr,nth,nph (each >= 8, at most 4e7 cells)\n"); std::exit(1); } }
+    else if (is("--debris-retro")) p.debris_retro = true;
+    else if (is("--debris-seed")) p.debris_seed = std::atoi(argv[++i]);
+    else if (is("--debris-gain")) p.debris_gain = std::atof(argv[++i]);
+    else if (flag("--debris-gridless")) p.debris_gridless = true;
+    else if (flag("--debris-overlay")) p.debris_overlay = true;
+    else if (is("--sph-debris")) { p.sph_debris_path = argv[++i]; p.debris_overlay = true; p.debris_gridless = true; p.debris_rt = false; }
+    else if (flag("--debris-rt")) p.debris_rt = true;
+    else if (flag("--no-debris-rt")) p.debris_rt = false;
+    else if (is("--debris-radius")) p.debris_radius = std::max(0.0, std::atof(argv[++i]));
     else if (is("--cone-range")) { if (std::sscanf(argv[++i], "%lf,%lf", &p.cone_lo, &p.cone_hi) != 2 || p.cone_hi <= p.cone_lo) { std::fprintf(stderr, "--cone-range lo,hi (log10 I, lo < hi)\n"); std::exit(1); } }
     else if (is("--sph-flow")) { const char* m = argv[++i]; if (std::strcmp(m, "infall") && std::strcmp(m, "static")) { std::fprintf(stderr, "--sph-flow infall|static\n"); std::exit(1); } p.sph_flow = std::strcmp(m, "static") == 0; }
     else if (is("--sph-profile")) { const char* m = argv[++i]; if (std::strcmp(m, "narayan") && std::strcmp(m, "power")) { std::fprintf(stderr, "--sph-profile narayan|power\n"); std::exit(1); } p.sph_narayan = std::strcmp(m, "narayan") == 0; }
@@ -313,6 +545,7 @@ static Cli parse(int argc, char** argv) {
     else if (is("--grmhd-step")) p.grmhd_step = std::max(0.005, std::atof(argv[++i]));
     else if (is("--grmhd-rcap")) p.grmhd_rcap = std::max(2.0, std::atof(argv[++i]));
     else if (is("--grmhd-sigma-cut")) p.grmhd_sigma_cut = std::max(0.0, std::atof(argv[++i]));
+    else if (flag("--grmhd-optical")) p.grmhd_optical = true;
     else if (is("--grmhd-half")) kcuda::grmhd_set_half(true);
     else if (is("--torus-step")) p.torus_step = std::max(0.05, std::atof(argv[++i]));
     else if (is("--theta-e-max")) p.theta_e_max = std::max(0.0, std::atof(argv[++i]));
@@ -328,7 +561,18 @@ static Cli parse(int argc, char** argv) {
     else if (is("--first")) c.first = std::max(0, std::atoi(argv[++i]));
     else if (is("--last")) c.last = std::atoi(argv[++i]);
     else if (is("--workdir")) c.workdir = argv[++i];
-    else if (is("--codec")) c.codec = argv[++i];
+    else if (flag("--debug-null")) p.debug_null = true;
+    else if (flag("--polarized")) p.polarized = true;
+    else if (is("--pol-view")) {
+      const char* m = argv[++i];
+      if (std::strcmp(m, "I") == 0 || std::strcmp(m, "0") == 0) p.pol_view = 0;
+      else if (std::strcmp(m, "P") == 0 || std::strcmp(m, "1") == 0) { p.pol_view = 1; p.polarized = true; }
+      else if (std::strcmp(m, "V") == 0 || std::strcmp(m, "2") == 0) { p.pol_view = 2; p.polarized = true; }
+      else if (std::strcmp(m, "m") == 0 || std::strcmp(m, "3") == 0) { p.pol_view = 3; p.polarized = true; }
+      else { std::fprintf(stderr, "--pol-view I | P | V | m\n"); std::exit(1); }
+    }
+    else if (is("--stokes-out")) { p.polarized = true; c.stokes_out = argv[++i]; }
+    else if (is("--codec")) { c.codec = argv[++i]; c.codec_set = true; }
     else if (is("--crf16")) c.crf16 = std::atoi(argv[++i]);
     else if (flag("--resume")) c.resume = true;
     else if (is("--turb")) p.turb = std::max(0.0, std::atof(argv[++i]));
@@ -363,6 +607,7 @@ static Cli parse(int argc, char** argv) {
     else if (is("--disk-arms")) { double v[4] = {2, 20, 0.5, 14}; const int nn = std::sscanf(argv[++i], "%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3]); if (nn < 3) { std::fprintf(stderr, "--disk-arms m,pitch_graus,amp[,r_padrao]\n"); std::exit(1); } p.arm_m = std::max(1, int(v[0])); p.arm_pitch_deg = v[1]; p.arm_amp = std::min(0.98, std::max(0.0, v[2])); p.arm_rpat = v[3]; }
     else if (is("--disk-rings")) { double v[3] = {0.8, 8, 0}; const int nn = std::sscanf(argv[++i], "%lf,%lf,%lf", &v[0], &v[1], &v[2]); if (nn < 1) { std::fprintf(stderr, "--disk-rings amp[,freq[,gap]]\n"); std::exit(1); } p.ring_amp = v[0]; p.ring_freq = v[1]; p.ring_gap = v[2]; }
     else if (is("--hr-var")) { double v[2] = {0.7, 3}; const int nn = std::sscanf(argv[++i], "%lf,%lf", &v[0], &v[1]); if (nn < 1) { std::fprintf(stderr, "--hr-var amp[,scale]\n"); std::exit(1); } p.hv_amp = v[0]; p.hv_scale = v[1]; }
+    else if (is("--disk-filaments")) p.disk_filaments = std::max(0.0, std::atof(argv[++i]));
     else if (is("--lambda")) p.lambda = std::max(0.0, std::atof(argv[++i]));
     else if (is("--charge")) p.charge = std::max(0.0, std::atof(argv[++i]));
     else if (is("--hdr10")) { p.hdr = true; const double v = std::atof(argv[++i]); if (v > 0) p.hdr_peak = v; }
@@ -375,12 +620,15 @@ static Cli parse(int argc, char** argv) {
     else if (is("--prec")) {
       const std::string s = argv[++i];
       c.prec_set = true;
-      p.prec = s == "float" ? kcuda::Precision::Float : s == "mixed" ? kcuda::Precision::Mixed : kcuda::Precision::Double;
+      p.prec = s == "float" ? kcuda::Precision::Float : s == "mixed" ? kcuda::Precision::Mixed : s == "df64" ? kcuda::Precision::Df64 : s == "df64-mixed" ? kcuda::Precision::Df64Mixed : kcuda::Precision::Double;
     }
     else if (flag("--nosky")) c.nosky = true;
     else if (flag("--rawsky")) p.sky_raw = true;
     else if (flag("--nodisk")) p.nodisk = true;
     else if (flag("--no-theta-lut")) p.theta_lut = false;
+    else if (flag("--wavefront")) p.wavefront = true;
+    else if (flag("--adaptive")) p.adaptive = true;
+    else if (is("--adaptive-tol")) p.adaptive_tol = std::max(1e-5, std::atof(argv[++i]));
     else if (flag("--nodoppler")) p.nodoppler = true;
     else if (flag("--noshift")) p.noshift = true;   // no Doppler and no gravitational redshift (g = 1), as in the film (artistic)
     else if (flag("--smooth-disk")) p.smooth_disk = true;
@@ -393,6 +641,59 @@ static Cli parse(int argc, char** argv) {
     else if (flag("--vsync")) c.vsync = true;
     else if (flag("--help") || flag("-h")) c.help = true;
   }
+  if (c.wh_orbit) {  // curved wormhole entry: a timelike geodesic of the wormhole metric (E, L conserved), the camera looking along its velocity (aberration from beta)
+    if (!p.wormhole) { std::fprintf(stderr, "--wh-orbit needs --wormhole\n"); std::exit(1); }
+    bhs::wh::Params wp; wp.rho = p.wh_rho; wp.a = p.wh_a; wp.M = p.wh_M; wp.ellis = p.wh_ellis;
+    auto st = bhs::whorbit::from_local(wp, c.wh_orbit_v[0], c.wh_orbit_v[1], c.wh_orbit_v[2]);
+    bhs::whorbit::advance(wp, st, c.wh_tau);
+    const auto pl = bhs::whorbit::plane_from(p.theta_deg * M_PI / 180.0, p.phi_deg * M_PI / 180.0, c.wh_orbit_v[3] * M_PI / 180.0);
+    const auto po = bhs::whorbit::pose(wp, pl, st);
+    p.wh_lc = po.l; p.theta_deg = po.theta * 180.0 / M_PI; p.phi_deg = po.phi * 180.0 / M_PI;
+    for (int k = 0; k < 3; ++k) p.beta[k] = po.beta[k];
+    c.observer = "custom";
+    const double bn = std::sqrt(po.beta[0] * po.beta[0] + po.beta[1] * po.beta[1] + po.beta[2] * po.beta[2]);
+    if (bn > 1e-9) {  // forward = the direction of motion; right = e_phi projected; up = right x fwd (the handedness of the default basis)
+      set_camera_basis(p, bhs::whorbit::camera_basis(po, c.wh_orbit_v[2]));
+    }
+    std::printf("wormhole orbit: tau = %.3f, l = %.4f, theta = %.2f, phi = %.2f deg, beta = (%.4f, %.4f, %.4f), gamma = %.4f, E = %.4f, L = %.4f\n", c.wh_tau, po.l, p.theta_deg, p.phi_deg, po.beta[0], po.beta[1], po.beta[2], po.gamma, st.E, st.L);
+  }
+  if (c.fly_on) {  // scripted free fly: the UI's rule (inertial basis, no gravity) driven by "dur:fwd,right,up,yaw,pitch,roll" segments (controls -1..1, angles in rad/s), simulated at 120 Hz up to --fly-t
+    struct FlySeg { double dur, ctl[6]; };
+    std::vector<FlySeg> segs;
+    { std::string str = c.fly_path; size_t pos = 0;
+      while (pos <= str.size()) {
+        const size_t e = str.find(';', pos); const std::string one = str.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+        FlySeg g{0, {0, 0, 0, 0, 0, 0}};
+        if (std::sscanf(one.c_str(), "%lf:%lf,%lf,%lf,%lf,%lf,%lf", &g.dur, &g.ctl[0], &g.ctl[1], &g.ctl[2], &g.ctl[3], &g.ctl[4], &g.ctl[5]) < 1) { std::fprintf(stderr, "--fly: bad segment '%s' (dur:fwd,right,up,yaw,pitch,roll)\n", one.c_str()); std::exit(1); }
+        segs.push_back(g);
+        if (e == std::string::npos) break;
+        pos = e + 1;
+      } }
+    bhs::wh::Params wp; wp.rho = p.wh_rho; wp.a = p.wh_a; wp.M = p.wh_M; wp.ellis = p.wh_ellis;
+    bhs::freefly::FreeFly ff(p.wormhole, p.wormhole ? p.wh_lc : p.dist, p.theta_deg * M_PI / 180.0, p.phi_deg * M_PI / 180.0);
+    ff.whp = wp; ff.speed = c.fly_speed; ff.scale_with_distance = c.fly_scale;
+    const double h = 1.0 / 120.0; double t = 0.0, tend = 0.0; size_t si = 0;
+    for (auto& g : segs) tend += g.dur;
+    while (t < c.fly_t - 1e-12) {
+      const double dt = std::min(h, c.fly_t - t);
+      double acc = 0.0; si = 0; while (si + 1 < segs.size() && t >= acc + segs[si].dur) { acc += segs[si].dur; ++si; }
+      const bool live = t < tend; const auto& g = segs[si];
+      bhs::freefly::Controls ct; if (live) { ct.fwd = g.ctl[0]; ct.right = g.ctl[1]; ct.up = g.ctl[2]; }
+      if (live) ff.look(g.ctl[3] * dt, g.ctl[4] * dt, g.ctl[5] * dt);
+      ff.step(dt, ct);
+      if (c.fly_face) ff.face_hole();
+      if (!p.wormhole) { const double qv = ff.q(), ok = kcuda::clamp_camera(p, qv, "static"); if (ok != qv) ff.set_q(ok); }
+      t += dt;
+    }
+    const double qv = ff.q(); const auto lb = ff.local_basis();
+    p.dist = p.wormhole ? std::max(0.1, std::fabs(qv)) : qv;
+    if (p.wormhole) p.wh_lc = qv;
+    p.theta_deg = std::min(179.5, std::max(0.5, ff.theta() * 180.0 / M_PI)); p.phi_deg = ff.phi() * 180.0 / M_PI;
+    p.beta[0] = p.beta[1] = p.beta[2] = 0.0; c.observer = "custom";
+    const Vec3* vv[3] = {&lb.fwd, &lb.right, &lb.up}; double* dst[3] = {p.fwd, p.right, p.up};
+    for (int k = 0; k < 3; ++k) { dst[k][0] = vv[k]->x; dst[k][1] = vv[k]->y; dst[k][2] = vv[k]->z; }
+    std::printf("free fly: t = %.3f, q = %.4f, theta = %.2f, phi = %.2f deg\n", c.fly_t, qv, p.theta_deg, p.phi_deg);
+  }
   if (p.wormhole) { p.nodisk = true; p.nt = false; if (p.charge > 0.0 || p.lambda > 0.0 || p.model != 0 || p.hr > 0.0) { std::fprintf(stderr, "--wormhole: sky only (no disk, charge, lambda, volume)\n"); std::exit(1); } p.dist = p.wh_lc; }
   if (p.lambda > 0.0 && (p.a != 0.0 || p.charge > 0.0 || p.lambda >= 1.0 / 9.0 || p.dist >= 0.99 * 1e9)) { std::fprintf(stderr, "--lambda: so Schwarzschild-de Sitter (a = 0, Q = 0, 0 < Lambda < 1/9)\n"); std::exit(1); }
   if (p.lp_h > 0.0) {  // E4 lamppost: Kerr thin disk; the source must be outside the horizon
@@ -404,6 +705,7 @@ static Cli parse(int argc, char** argv) {
   if (p.model == 5 && !(p.cone_theta_deg > 0.5 && p.cone_theta_deg < 89.5 && p.cone_w > 1e-4 && p.cone_w < 0.5 && p.cone_alpha > 0.0 && p.cone_alpha <= 10.0 && p.cone_rout > 3.0)) {
     std::fprintf(stderr, "--disk-model cones: 0.5 < --cone-theta < 89.5 (deg), 1e-4 < --cone-width < 0.5 (rad), 0 < --cone-alpha <= 10, --cone-rout > 3\n"); std::exit(1);
   }
+  if (p.model == 6 && (p.charge > 0.0 || p.lambda > 0.0 || p.wormhole || p.hr > 0.0)) { std::fprintf(stderr, "--disk-model debris: Kerr only (no charge, lambda, wormhole, --hr)\n"); std::exit(1); }
   if (p.model == 4) {  // E1 spherical inflow: parameter ranges where the model is defined
     if (p.sph_narayan && p.a != 0.0) { std::fprintf(stderr, "--sph-profile narayan is the Schwarzschild profile of the paper (needs --a 0)\n"); std::exit(1); }
     if (p.sph_narayan && p.sph_rin != 0.0 && p.sph_rin < 2.0) { std::fprintf(stderr, "--sph-profile narayan needs r_in >= 2 (the profile diverges at r = 2)\n"); std::exit(1); }
@@ -412,7 +714,7 @@ static Cli parse(int argc, char** argv) {
   {  // v4.0: only physically defined (metric, disk) combinations (combos.hpp); the default profile (NT) silently becomes Newtonian where NT is undefined, an explicit --profile nt is an error
     using namespace kcuda;
     const MetricKind mk = metric_kind(p);
-    DiskKind dk = (p.wormhole && c.profile_given) ? DiskKind::Newtonian : p.nodisk || p.wormhole ? DiskKind::None : p.lp_h > 0.0 ? DiskKind::Lamppost : p.model == 5 ? DiskKind::JetCones : p.model == 4 ? DiskKind::Spherical : p.model == 3 ? DiskKind::Riaf : p.model == 2 ? DiskKind::Grmhd : p.model == 1 ? DiskKind::Torus : p.hr > 0.0 ? DiskKind::Thick : p.nt ? DiskKind::NovikovThorne : DiskKind::Newtonian;
+    DiskKind dk = (p.wormhole && c.profile_given) ? DiskKind::Newtonian : p.nodisk || p.wormhole ? DiskKind::None : p.lp_h > 0.0 ? DiskKind::Lamppost : p.model == 6 ? DiskKind::Debris : p.model == 5 ? DiskKind::JetCones : p.model == 4 ? DiskKind::Spherical : p.model == 3 ? DiskKind::Riaf : p.model == 2 ? DiskKind::Grmhd : p.model == 1 ? DiskKind::Torus : p.hr > 0.0 ? DiskKind::Thick : p.nt ? DiskKind::NovikovThorne : DiskKind::Newtonian;
     if (dk == DiskKind::NovikovThorne && !c.profile_given && (mk == MetricKind::NakedKN || mk == MetricKind::SdS)) dk = DiskKind::Newtonian;
     const char* why = "";
     if (!disk_supported(mk, dk, &why)) { std::fprintf(stderr, "unsupported combination of metric and disk: %s\n", why); std::exit(1); }
@@ -435,6 +737,11 @@ static Cli parse(int argc, char** argv) {
     if (!kn_ok) p.nt = false;
     p.limb = false;  // limb darkening uses the Kerr gas frame
   }
+}
+
+static Cli parse(int argc, char** argv) {
+  Cli c;
+  apply_args(argc, argv, c);
   return c;
 }
 
@@ -446,7 +753,7 @@ static void apply_observer(kcuda::Params& p, const std::string& obs) {
 }
 
 static const char* prec_name(kcuda::Precision pr) {
-  return pr == kcuda::Precision::Double ? "double" : pr == kcuda::Precision::Float ? "float" : "mixed";
+  return pr == kcuda::Precision::Double ? "double" : pr == kcuda::Precision::Float ? "float" : pr == kcuda::Precision::Df64 ? "df64" : pr == kcuda::Precision::Df64Mixed ? "df64-mixed" : "mixed";
 }
 
 static flight::Start start_of(const std::string& s) { return s == "zamo" ? flight::Start::Zamo : s == "infall" ? flight::Start::Infall : flight::Start::Orbit; }
@@ -560,7 +867,7 @@ static int selftest_v07d(const Cli& c) {
         worst = std::max({worst, std::abs(out[4 * i] - ph.n.x), std::abs(out[4 * i + 1] - ph.n.y), std::abs(out[4 * i + 2] - ph.n.z), std::abs(out[4 * i + 3] - ph.dop)});
       }
     }
-    check(worst < 1e-12, "boost GPU vs lorentz::observer_to_zamo (5 beta, 200 directions)", worst, 1e-12);
+    check(worst < GPU_LIM(1e-12, 5e-6), "boost GPU vs lorentz::observer_to_zamo (5 beta, 200 directions)", worst, GPU_LIM(1e-12, 5e-6));
   }
   // 3. deterministic accumulation + resolve coherence (small image, float)
   {
@@ -663,7 +970,7 @@ static int selftest_v09a(const Cli& c) {
         const double cpu = emission::emitter_mu(a, rLQ[3 * i], rLQ[3 * i + 1], rLQ[3 * i + 2]);
         worst = std::max(worst, std::abs(g[i] - cpu));
       }
-      check(worst < 1e-12, a == 0.0 ? "mu GPU vs emission::emitter_mu (a=0, 2000 cases)" : a == 0.9 ? "mu GPU vs emission::emitter_mu (a=0.9)" : "mu GPU vs emission::emitter_mu (a=0.998)", worst, 1e-12);
+      check(worst < GPU_LIM(1e-12, 5e-6), a == 0.0 ? "mu GPU vs emission::emitter_mu (a=0, 2000 cases)" : a == 0.9 ? "mu GPU vs emission::emitter_mu (a=0.9)" : "mu GPU vs emission::emitter_mu (a=0.998)", worst, GPU_LIM(1e-12, 5e-6));
     }
   }
   // 2. photon Q: GPU (trace) vs kerr::trace
@@ -684,7 +991,7 @@ static int selftest_v09a(const Cli& c) {
       hits += g[i].disk_hit;
       worst = std::max(worst, std::abs(g[i].Q - t.Q) / (1.0 + std::abs(t.Q)));
     }
-    check(worst < 1e-12 && hits > 0, "GPU Q vs kerr::trace (400 rays)", worst, 1e-12);
+    check(worst < GPU_LIM(1e-12, 5e-6) && hits > 0, "GPU Q vs kerr::trace (400 rays)", worst, GPU_LIM(1e-12, 5e-6));
   }
   // 3. image: limb darkening (flux conserved: face-on > 1, edge-on < 1), f_col = 1 equal to the default, f_col != 1 changes it
   {
@@ -759,7 +1066,7 @@ static int selftest_v21(const Cli& c) {
     check(mism <= 2 && esc > 100, "GPU fates = CPU (<= 2 of 1600)", double(mism), 2.0);
     // 4e-5 also in the Kerr control (Q = 0): it comes from the last step before r_far = 5e3 (d mu/dr ~ b/r^2 times a step), not from the charge
     check(worst_dir < 1e-4, "exit direction: max |dmu| GPU vs CPU (last step at r_far)", worst_dir, 1e-4);
-    check(worst_r < 1e-4, "first disk crossing: max |dr| GPU vs CPU", worst_r, 1e-4);
+    check(worst_r < GPU_LIM(1e-4, 5e-4), "first disk crossing: max |dr| GPU vs CPU", worst_r, GPU_LIM(1e-4, 5e-4));
     check(worst_phi < 5e-4, "exit azimuth: max |dphi| GPU vs CPU (mod 2 pi)", worst_phi, 5e-4);
   }
   return bad;
@@ -798,6 +1105,7 @@ static int selftest_v21c(const Cli& c) {
 // v2.1d: wormhole on the GPU (float) vs bhs::wh::trace (CPU, double) with the same l_max: swept angle psi and final side; and the flat tail (l_max = 100 vs 1e5)
 static int selftest_v21d(const Cli& c) {
   int bad = 0;
+  { kcuda::Params q = c.p; q.wormhole = true; std::string why; if (!kcuda::supported(q, why)) { std::printf("  SKIPPED (%s)\n", why.c_str()); return 0; } }
   struct Case { const char* nm; bool ellis; double rho, a, M; };
   for (const Case cs : {Case{"Ellis rho = 1", true, 1.0, 0.0, 0.0}, Case{"Interstellar (rho = 1, a = 0.005, M = 0.03498)", false, 1.0, 0.005, 0.03498}}) {
     kcuda::Params p = c.p; p.wormhole = true; p.wh_ellis = cs.ellis; p.wh_rho = cs.rho; p.wh_a = cs.a; p.wh_M = cs.M; p.wh_lc = 8.0; p.wh_lmax = 100.0;
@@ -846,7 +1154,7 @@ static int selftest_v21e(const Cli& c) {
       wg = std::max(wg, std::abs(out[2 * k + 1] - gc) / gc);
     }
     std::printf("  KN disk GPU vs CPU (a = %.2f, Q = %.2f, ISCO %.4f): max |dT| %.2e, max rel |dg| %.2e\n", p.a, cs.second, rin, wT, wg);
-    const bool ok = wT < 1e-5 && wg < 1e-10; if (!ok) std::printf("  FAILED\n"); bad += !ok;
+    const bool ok = wT < 1e-5 && wg < GPU_LIM(1e-10, 1e-5); if (!ok) std::printf("  FAILED\n"); bad += !ok;
   }
   return bad;
 }
@@ -931,7 +1239,7 @@ static int ui_scenarios(Cli& c, const std::string& out) {
   if (!sky2_note.empty()) std::printf("  %s\n", sky2_note.c_str());
   const int n = ui::scenario_count(), tw = 480, th = 270, cols = 4, rows = (n + cols - 1) / cols;
   std::vector<uint8_t> sheet(size_t(cols * tw) * size_t(rows * th) * 3, 0);
-  int bad = 0;
+  int bad = 0, skipped = 0;
   for (int i = 0; i < n; ++i) {
     kcuda::Params base = c.p; base.w = tw; base.h = th;
     ui::Setup s = ui::make_setup(i, base);
@@ -942,12 +1250,14 @@ static int ui_scenarios(Cli& c, const std::string& out) {
     for (int k = 0; k < 3; ++k) { p.fwd[k] = k == 0 ? -1 : 0; p.right[k] = k == 2 ? 1 : 0; p.up[k] = k == 1 ? -1 : 0; }
     std::string gerr, why;
     if (!s.grmhd.empty()) { if (kcuda::grmhd_load(s.grmhd, gerr)) p.a = kcuda::grmhd_spin(); else { std::printf("  [%2d] %-48s SKIPPED (%s)\n", i, ui::scenario_title(i), gerr.c_str()); continue; } }
+    if (p.model == 6) { DebrisSim ds; std::string derr; if (!ds.sync(p, derr)) { std::printf("  [%2d] %-48s SKIPPED (%s)\n", i, ui::scenario_title(i), derr.c_str()); continue; } }
+    if (!kcuda::supported(p, why)) { std::printf("  [%2d] %-48s SKIPPED (not in this renderer: %s)\n", i, ui::scenario_title(i), why.c_str()); ++skipped; continue; }
     kcuda::Stats st; kcuda::render(p, &st);
     std::vector<float> h; kcuda::download_hdr(h);
     size_t nonfinite = 0; for (size_t q = 0; q < h.size(); ++q) if (q % 4 != 3 && !std::isfinite(h[q])) ++nonfinite;
     const ui::Badge b = ui::classify(p, s.cinematic, why);
     bool ok = nonfinite == 0 && st.sanitized == 0;
-    if (p.wormhole && p.use_sky && sky2_ok) {  // the 2nd sky must change the image (the far side of the throat)
+    if (p.wormhole && p.use_sky && sky2_ok && !s.wh_orbit) {  // the 2nd sky must change the image (the far side of the throat); the orbit scenarios start far away, where the throat is a small disc
       std::vector<float> h2; kcuda::Params q = p; q.sky2_off = true; kcuda::render(q); kcuda::download_hdr(h2);
       kcuda::render(p);
       double d = 0, tot = 0; for (size_t q2 = 0; q2 < h.size(); ++q2) { d += std::abs(h[q2] - h2[q2]); tot += std::abs(h[q2]); }
@@ -962,7 +1272,7 @@ static int ui_scenarios(Cli& c, const std::string& out) {
     for (int y = 0; y < th; ++y) std::memcpy(&sheet[(size_t(cy + y) * cols * tw + cx) * 3], &rgb[size_t(y) * tw * 3], size_t(tw) * 3);
   }
   if (!out.empty() && !png::write_file(out, png::encode_rgb(cols * tw, rows * th, sheet))) { std::fprintf(stderr, "error writing %s\n", out.c_str()); return 1; }
-  std::printf("UI scenarios: %d, failures: %d%s%s\n", n, bad, out.empty() ? "" : ", contact sheet: ", out.c_str());
+  std::printf("UI scenarios: %d, skipped (not in this renderer): %d, failures: %d%s%s\n", n, skipped, bad, out.empty() ? "" : ", contact sheet: ", out.c_str());
   return bad ? 1 : 0;
 }
 #endif
@@ -995,7 +1305,7 @@ static int selftest_v09a2(const Cli& c) {
     const double worst = dr.empty() ? 0.0 : dr[size_t(0.99 * (dr.size() - 1))];
     std::printf("    dr: p50 %.2e p99 %.2e max %.2e\n", dr.empty() ? 0.0 : dr[dr.size() / 2], worst, dr.empty() ? 0.0 : dr.back());
     // measured: p99(|dr|) = 1.9e-4, 5.7e-6, 1.2e-7 for tol = 1e-6, 1e-8, 1e-10 (scales with the tolerance: higher-order images, not a systematic error)
-    check(both > 20 && mism <= int(g.size()) / 200 && worst < 2000.0 * p.tol, "2nd crossing (skip = 1): GPU vs kerr::trace, p99 of |dr| < 2000 tol", worst, 2000.0 * p.tol);
+    check(both > 20 && mism <= int(g.size()) / 200 && worst < GPU_LIM(2000.0, 4000.0) * p.tol, "2nd crossing (skip = 1): GPU vs kerr::trace, p99 of |dr| < 2000 tol", worst, GPU_LIM(2000.0, 4000.0) * p.tol);
     std::printf("    %d rays with a 2nd crossing, %d with a different fate\n", both, mism);
   }
   {  // 2. image: soft edge (soft 0.3) keeps the mean brightness, only changes the fringe; noise does not blow up
@@ -1316,7 +1626,7 @@ static int selftest_v08b(const Cli& c) {
       const double x = xy[2 * i], y = xy[2 * i + 1], nrm = std::sqrt(1.0 + x * x + y * y);
       worst = std::max({worst, std::abs(out[3 * i] - 1.0 / nrm), std::abs(out[3 * i + 1] - y / nrm), std::abs(out[3 * i + 2] + x / nrm)});
     }
-    check(worst < 1e-15, "default basis: rays vs (1, y, -x)/nrm", worst, 1e-15);
+    check(worst < GPU_LIM(1e-15, 5e-6), "default basis: rays vs (1, y, -x)/nrm", worst, GPU_LIM(1e-15, 5e-6));
   }
   // 2. rotated basis (yaw 90, pitch 30, roll 20 degrees) vs the host formula n' = -d'/|d'|; |n'| = 1
   {
@@ -1335,13 +1645,13 @@ static int selftest_v08b(const Cli& c) {
       const Vec3 g{out[3 * i], out[3 * i + 1], out[3 * i + 2]};
       worst = std::max(worst, norm(g - ref)); nerr = std::max(nerr, std::abs(norm(g) - 1.0));
     }
-    check(worst < 1e-14 && nerr < 1e-14, "rotated basis (yaw 90, pitch 30, roll 20): GPU vs host", std::max(worst, nerr), 1e-14);
+    check(worst < GPU_LIM(1e-14, 5e-6) && nerr < GPU_LIM(1e-14, 5e-6), "rotated basis (yaw 90, pitch 30, roll 20): GPU vs host", std::max(worst, nerr), GPU_LIM(1e-14, 5e-6));
     const double ortho = std::max({std::abs(dot(b.fwd, b.right)), std::abs(dot(b.fwd, b.up)), std::abs(dot(b.right, b.up)), std::abs(norm(b.fwd) - 1.0)});
     check(ortho < 1e-15, "yaw/pitch/roll rotations preserve orthonormality", ortho, 1e-15);
     // yaw 90 degrees: the central ray now comes from the direction +right/-... : n'(0,0) = -fwd
     const double cx = out[3 * (8 * 31 + 15)], cy = out[3 * (8 * 31 + 15) + 1], cz = out[3 * (8 * 31 + 15) + 2];
     const Vec3 center = -1.0 * b.fwd;
-    check(norm(Vec3{cx, cy, cz} - center) < 1e-14, "central ray = -fwd", norm(Vec3{cx, cy, cz} - center), 1e-14);
+    check(norm(Vec3{cx, cy, cz} - center) < GPU_LIM(1e-14, 5e-6), "central ray = -fwd", norm(Vec3{cx, cy, cz} - center), GPU_LIM(1e-14, 5e-6));
   }
   // 3a. flight controls (host): thruster, brake, look, capture and reset
   {
@@ -1452,6 +1762,7 @@ static bool blend_step(BlendState& bs, const std::string& dir, int idx, double t
   char pa[1024], pb[1024];
   std::snprintf(pa, sizeof pa, "%s/mad_%05d.bgm", dir.c_str(), idx); std::snprintf(pb, sizeof pb, "%s/mad_%05d.bgm", dir.c_str(), idx + 1);
   if (bs.idx0 == idx - 1 && bs.idx1 == idx && kcuda::grmhd_has_next()) { kcuda::grmhd_advance(); bs.idx0 = idx; bs.idx1 = -1; }
+  else if (bs.idx0 == idx - 2 && kcuda::grmhd_loaded() && kcuda::grmhd_adopt_prefetch(pa)) { bs.idx0 = idx; bs.idx1 = -1; }  // O5c: a jump of two: the prefetched snapshot rotates in as the first
   else if (bs.idx0 != idx || !kcuda::grmhd_loaded()) { if (!kcuda::grmhd_load(pa, err)) { bs.idx0 = bs.idx1 = -1; return false; } bs.idx0 = idx; bs.idx1 = -1; }
   if (bs.idx1 != idx + 1) { if (!kcuda::grmhd_load_next(pb, err)) { bs.idx1 = -1; return false; } bs.idx1 = idx + 1; }
   kcuda::grmhd_set_blend(tau, 2.0); bs.active = true;
@@ -1486,6 +1797,19 @@ static int selftest_blend(const Cli& c, const std::string& dir, int idx0 = 100) 
   check(sw == s1, "after the swap, tau = 0 reproduces the static snapshot idx + 1 (no stale texture)");
   blend_step(bs, dir, idx0 + 1, 1.0, err);
   check(img() == s2, "after the swap, tau = 1 reproduces the static snapshot idx + 2");
+  {  // O5c: a jump of two snapshots between frames (the prefetched idx + 2 becomes the first); needs idx0 + 3 as the second
+    char p3[1024]; std::snprintf(p3, sizeof p3, "%s/mad_%05d.bgm", dir.c_str(), idx0 + 3);
+    if (std::filesystem::exists(p3)) {
+      BlendState bj; blend_step(bj, dir, idx0, 0.3, err);  // prefetches idx0 + 2
+      blend_step(bj, dir, idx0 + 2, 0.0, err);
+      check(bj.idx0 == idx0 + 2 && bj.idx1 == idx0 + 3, "a jump of two keeps (idx + 2, idx + 3) resident");
+      check(img() == s2, "after a jump of two, tau = 0 reproduces the static snapshot idx + 2 (no stale texture)");
+      blend_step(bj, dir, idx0 + 2, 1.0, err);
+      const auto s3 = stat(idx0 + 3);
+      blend_step(bj, dir, idx0 + 2, 1.0, err);
+      check(img() == s3, "after a jump of two, tau = 1 reproduces the static snapshot idx + 3");
+    } else std::printf("  (jump-of-two check skipped: no mad_%05d.bgm)\n", idx0 + 3);
+  }
   return bad;
 }
 
@@ -1763,10 +2087,10 @@ static int selftest_riaf(const Cli& c) {
     e_B = std::max(e_B, std::fabs(g[k].B / B - 1.0)); e_em = std::max(e_em, std::fabs(g[k].e_emit / ut - 1.0));
     if (g[k].j > 0) e_ff = std::max(e_ff, std::fabs(gf[k].j / g[k].j - 1.0));
   }
-  check(e_rho < 1e-12, "density profile n_e ~ r^-p exp(-z^2/2H^2): relative error", e_rho, 1e-12);
-  check(e_th < 1e-12, "Theta_e ~ r^-q: relative error", e_th, 1e-12);
-  check(e_B < 1e-12, "B from the plasma beta: relative error", e_B, 1e-12);
-  check(e_em < 1e-12, "emission energy of the circular orbit (a = 0): relative error", e_em, 1e-12);
+  check(e_rho < GPU_LIM(1e-12, 5e-6), "density profile n_e ~ r^-p exp(-z^2/2H^2): relative error", e_rho, GPU_LIM(1e-12, 5e-6));
+  check(e_th < GPU_LIM(1e-12, 5e-6), "Theta_e ~ r^-q: relative error", e_th, GPU_LIM(1e-12, 5e-6));
+  check(e_B < GPU_LIM(1e-12, 5e-6), "B from the plasma beta: relative error", e_B, GPU_LIM(1e-12, 5e-6));
+  check(e_em < GPU_LIM(1e-12, 5e-6), "emission energy of the circular orbit (a = 0): relative error", e_em, GPU_LIM(1e-12, 5e-6));
   check(e_ff < 5e-4, "emissivity: float vs double (production precision)", e_ff, 5e-4);
   // outside the model: below the ISCO and beyond riaf_rout no gas
   std::vector<double> out_in = {2.5, 0.0, 0.0, 45.0, 0.0, 0.0}; std::vector<kcuda::TorusPoint> go;
@@ -1778,6 +2102,7 @@ static int selftest_riaf(const Cli& c) {
 // E4 X-ray lamppost: the table the kernel reads against the analytic oracle's own table (an independent path: raw Table, ln-ln interpolation, no resampling)
 static int selftest_lamppost(const Cli& c) {
   int bad = 0;
+  { kcuda::Params q = c.p; q.lp_h = 6.0; std::string why; if (!kcuda::supported(q, why)) { std::printf("  SKIPPED (%s)\n", why.c_str()); return 0; } }
   auto check = [&](bool ok, const char* what, double v, double lim) { std::printf("  %-72s %.3e (limit %.1e) %s\n", what, v, lim, ok ? "" : "FAILED"); bad += !ok; };
   kcuda::Params p = c.p; p.model = 0; p.hr = 0; p.nodisk = false; p.use_sky = false; p.a = 0.9; p.lp_h = 6.0; p.lp_samples = 1000; p.rin = -1; p.rout = 16; p.charge = 0; p.lambda = 0; p.wormhole = false;
   const double rin = kerr::isco(p.a), rtab = std::max(2.0 * p.rout, 100.0);
@@ -1838,7 +2163,7 @@ static int selftest_lamppost(const Cli& c) {
     ep = std::max(ep, std::fabs(gg[k] / (Eobs / Egas) - 1.0)); ++used;
   }
   check(used > 10, "plunging gas: photons that can exist at their radius (count)", double(used), 10.0);
-  check(ep < 1e-9, "plunging gas: kernel g vs independent E_gas = -p.u: relative error", ep, 1e-9);
+  check(ep < GPU_LIM(1e-9, 1e-4), "plunging gas: kernel g vs independent E_gas = -p.u: relative error", ep, GPU_LIM(1e-9, 1e-4));
   return bad;
 }
 
@@ -1920,6 +2245,7 @@ static int selftest_camera_phi(const Cli& c) {
   p.phi_deg = 360.0; const auto i360 = hdr_of(p);
   check(reldiff(i0, i90) > 5e-3, "camera phi 0 -> 90 deg changes the image (hot spot)", reldiff(i0, i90), 5e-3);
   check(reldiff(i0, i360) < 1e-6, "camera phi 360 deg == phi 0", reldiff(i0, i360), 1e-6);
+#ifdef BHS_IMGUI  // the scenario list (and so the Own GRMHD setup) lives in the panel code
   {  // 2026-11-18: the GRMHD snapshot is not axisymmetric, so the camera azimuth must turn the view too (add_grmhd used to ignore it)
     int gi = -1;
     for (int i = 0; i < ui::scenario_count(); ++i) if (std::strncmp(ui::scenario_title(i), "Own GRMHD (M87", 14) == 0) gi = i;
@@ -1935,6 +2261,9 @@ static int selftest_camera_phi(const Cli& c) {
       check(reldiff(g0, g360) < 1e-6, "GRMHD: camera phi 360 deg == phi 0", reldiff(g0, g360), 1e-6);
     } else std::printf("  (GRMHD camera-phi check skipped: no snapshot)\n");
   }
+#else
+  std::printf("  (GRMHD camera-phi check skipped: built without ImGui)\n");
+#endif
   return bad;
 }
 
@@ -1978,7 +2307,7 @@ static int selftest(const Cli& c) {
       auto q = [](const std::vector<double>& v, double f) { return v.empty() ? 0.0 : v[size_t(f * (v.size() - 1))]; };
       std::printf("a=%.3f th=%2.0f: %d/%d rays with a different fate | escape: n=%d dang p50=%.2e p99=%.2e max=%.2e | disk: n=%d dr p99=%.2e max=%.2e\n",
                   a, th, fate_bad, n, both_esc, q(dang, .5), q(dang, .99), q(dang, 1), hit_both, q(drad, .99), q(drad, 1));
-      if (fate_bad > n / 200 || q(dang, .99) > 1e-6 || q(drad, .99) > 1e-6) ++bad;
+      if (fate_bad > n / 200 || q(dang, .99) > 1e-6 || q(drad, .99) > GPU_LIM(1e-6, 5e-6)) ++bad;
     }
   bad += selftest_axis(c);
   std::printf("v0.7d:\n");
@@ -2038,6 +2367,16 @@ static int dump_rays(const Cli& c) {
     for (int i = 0; i < nx; ++i) xy.insert(xy.end(), {(2.0 * (i + 0.5) / nx - 1) * tan_half * aspect, (1 - 2.0 * (j + 0.5) / ny) * tan_half});
   std::vector<double> rays;
   kcuda::camera_rays(p, xy, rays);
+  if (p.beta[0] != 0.0 || p.beta[1] != 0.0 || p.beta[2] != 0.0) {
+    std::vector<double> boosted;
+    kcuda::boost_batch(rays, p.beta, boosted);
+    const size_t n = rays.size() / 3;
+    for (size_t k = 0; k < n; ++k) {
+      rays[3 * k] = boosted[4 * k];
+      rays[3 * k + 1] = boosted[4 * k + 1];
+      rays[3 * k + 2] = boosted[4 * k + 2];
+    }
+  }
   std::vector<kcuda::RayOut> g;
   const auto t0 = std::chrono::steady_clock::now();
   if (c.dump_oracle) {  // O4c: the analytic oracle: exact at infinity (r_far = 0), disk from the ISCO (or --rin) to --rout, the same camera rays
@@ -2102,18 +2441,26 @@ static int shot(Cli& c) {
   }
   kcuda::Stats st;
   float first = kcuda::render(p, &st);
-  for (int i = 0; i < 2; ++i) kcuda::render(p);  // warm-up
-  double sum = 0, tr = 0, rs = 0, bl = 0, dn = 0;
-  for (int i = 0; i < c.runs; ++i) {
-    sum += kcuda::render(p);
+  double sum = first, tr = 0, rs = 0, bl = 0, dn = 0;
+  int bench_runs = 1;
+  if (c.batch_active && c.runs <= 1) {
     const auto t = kcuda::last_timing();
-    tr += t.trace_ms; rs += t.resolve_ms; bl += t.bloom_ms; dn += t.denoise_ms;  // trace_ms = last sample only
+    tr = t.trace_ms; rs = t.resolve_ms; bl = t.bloom_ms; dn = t.denoise_ms;
+  } else {
+    for (int i = 0; i < 2; ++i) kcuda::render(p);  // warm-up
+    sum = 0;
+    bench_runs = c.runs;
+    for (int i = 0; i < bench_runs; ++i) {
+      sum += kcuda::render(p);
+      const auto t = kcuda::last_timing();
+      tr += t.trace_ms; rs += t.resolve_ms; bl += t.bloom_ms; dn += t.denoise_ms;  // trace_ms = last sample only
+    }
   }
   std::printf("Kerr a=%.3f theta=%.1f D=%.1f %dx%d tol=%g prec=%s profile=%s observer=%s%s: first %.1f ms; mean of %d: %.3f ms/frame (%.1f fps)\n",
               p.a, p.theta_deg, p.dist, p.w, p.h, p.tol, prec_name(p.prec), p.nt ? "nt" : "newtonian", c.observer.c_str(),
-              std::abs(p.beta[0]) + std::abs(p.beta[1]) + std::abs(p.beta[2]) > 0 ? "" : "", first, c.runs, sum / c.runs, 1000.0 * c.runs / sum);
+              std::abs(p.beta[0]) + std::abs(p.beta[1]) + std::abs(p.beta[2]) > 0 ? "" : "", first, bench_runs, sum / bench_runs, 1000.0 * bench_runs / sum);
   std::printf("  stages (mean): sample %.3f ms x %d samples | resolve (mean+tone mapping) %.3f ms | bloom %.3f ms | denoiser %.3f ms | tone mapping %s, bloom %g, beaming %g%s\n",
-              tr / c.runs, p.samples, rs / c.runs, bl / c.runs, dn / c.runs, p.tonemap == kcuda::Tonemap::Aces ? "aces" : "reinhard", p.bloom, p.beaming,
+              tr / bench_runs, p.samples, rs / bench_runs, bl / bench_runs, dn / bench_runs, p.tonemap == kcuda::Tonemap::Aces ? "aces" : "reinhard", p.bloom, p.beaming,
               c.cinematic ? " [cinematic: AESTHETIC, not physical]" : "");
   std::printf("steps per ray: mean %.1f, max %d; warp efficiency (sum/sum of max*32) %.2f\n", st.steps_mean, st.steps_max, st.warp_eff);
   if (st.stuck_rays) std::printf("WARNING: %d rays hit max_steps (did not terminate); one of them at pixel (%d, %d)\n", st.stuck_rays, st.stuck_pixel % c.p.w, st.stuck_pixel / c.p.w);
@@ -2134,6 +2481,62 @@ static int shot(Cli& c) {
   if (fl && c.hud_offline) draw_flight_hud(*fl, p, p.h);
   std::vector<uint8_t> rgb;
   kcuda::download_rgb(rgb);
+  if (!c.stokes_out.empty()) {
+    std::vector<float> iquv;
+    kcuda::download_stokes(iquv);
+    const char* chans[4] = {"I", "Q", "U", "V"};
+    for (int ch = 0; ch < 4; ++ch) {
+      const std::string ppath = c.stokes_out + "_" + chans[ch] + ".pfm";
+      if (FILE* f = std::fopen(ppath.c_str(), "wb")) {
+        std::fprintf(f, "Pf\n%d %d\n-1.0\n", p.w, p.h);
+        std::vector<float> row(size_t(p.w));
+        for (int j = p.h - 1; j >= 0; --j) {
+          for (int i = 0; i < p.w; ++i) row[size_t(i)] = iquv[(size_t(j) * p.w + i) * 4 + ch];
+          std::fwrite(row.data(), sizeof(float), row.size(), f);
+        }
+        std::fclose(f);
+      }
+    }
+    double i_max = 0.0;
+    for (size_t idx = 0; idx < size_t(p.w) * p.h; ++idx) i_max = std::max(i_max, double(iquv[4 * idx]));
+    const int sc = std::max(1, (640 + p.w - 1) / p.w);
+    const int ew = p.w * sc, eh = p.h * sc;
+    std::vector<uint8_t> evpa_rgb(size_t(ew) * eh * 3);
+    for (int y = 0; y < eh; ++y) {
+      const int sy = y / sc;
+      for (int x = 0; x < ew; ++x) {
+        const int sx = x / sc;
+        for (int k = 0; k < 3; ++k) evpa_rgb[(size_t(y) * ew + x) * 3 + k] = rgb[(size_t(sy) * p.w + sx) * 3 + k];
+      }
+    }
+    if (i_max > 0.0) {
+      const int step = std::max(4, std::min(p.w, p.h) / 28);
+      for (int sy = step / 2; sy < p.h; sy += step) {
+        for (int sx = step / 2; sx < p.w; sx += step) {
+          const float* stp = &iquv[(size_t(sy) * p.w + sx) * 4];
+          if (stp[0] <= 0.05f * i_max) continue;
+          const double P = std::hypot(double(stp[1]), double(stp[2]));
+          if (!(P > 0.0)) continue;
+          const double chi = 0.5 * std::atan2(double(stp[2]), double(stp[1]));
+          const double hl = 0.45 * step * sc * std::clamp(P / (0.5 * i_max), 0.25, 1.0);
+          const double vx = -std::sin(chi), vy = -std::cos(chi);  // North = -y, East = -x in top-down sky PNG
+          const double cx = (sx + 0.5) * sc, cy = (sy + 0.5) * sc;
+          const int npts = std::max(2, int(std::ceil(2.0 * hl)) + 1);
+          for (int t = 0; t <= npts; ++t) {
+            const double u = -hl + 2.0 * hl * double(t) / double(npts);
+            const int px = int(std::lround(cx + u * vx)), py = int(std::lround(cy + u * vy));
+            if (px >= 0 && px < ew && py >= 0 && py < eh) {
+              uint8_t* dst = &evpa_rgb[(size_t(py) * ew + px) * 3];
+              dst[0] = 140; dst[1] = 240; dst[2] = 255;
+            }
+          }
+        }
+      }
+    }
+    const std::string evpa_path = c.stokes_out + "_evpa.png";
+    png::write_file(evpa_path, png::encode_rgb(ew, eh, evpa_rgb));
+    std::printf("wrote Stokes {I,Q,U,V}.pfm and %s (I_max = %.4e cgs)\n", evpa_path.c_str(), i_max);
+  }
   if (!png::write_file(c.shot, png::encode_rgb(p.w, p.h, rgb))) { std::fprintf(stderr, "error writing %s\n", c.shot.c_str()); return 1; }
   std::printf("wrote %s\n", c.shot.c_str());
   return 0;
@@ -2162,6 +2565,56 @@ static void clip_frame(const Cli& c, int i, int n, kcuda::Params& p, std::string
   apply_observer(p, obs);
 }
 
+static std::string build_ffmpeg_pipe_cmd(const std::string& codec, bool use_16bit_pipe, int w, int h, int fps, int qval, bool hdr10, const std::string& out_path) {
+  char cmd[1536];
+  if (codec == "prores" && hdr10) {
+    std::snprintf(cmd, sizeof cmd,
+                  "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - "
+                  "-vf scale=in_range=full:out_range=tv:out_color_matrix=bt2020nc,format=yuv422p10le "
+                  "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084 -color_range tv \"%s\"",
+                  w, h, fps, out_path.c_str());
+  } else if (codec == "prores") {
+    std::snprintf(cmd, sizeof cmd,
+                  "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - "
+                  "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le \"%s\"",
+                  w, h, fps, out_path.c_str());
+  } else if (codec == "hevc_nvenc" || codec == "av1_nvenc") {
+    const char* tag = (codec == "hevc_nvenc") ? " -tag:v hvc1" : "";
+    if (hdr10) {
+      std::snprintf(cmd, sizeof cmd,
+                    "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - "
+                    "-vf scale=in_range=full:out_range=tv:out_color_matrix=bt2020nc,format=p010le "
+                    "-c:v %s -preset p6 -cq %d -pix_fmt p010le%s -colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084 -color_range tv \"%s\"",
+                    w, h, fps, codec.c_str(), qval, tag, out_path.c_str());
+    } else {
+      std::snprintf(cmd, sizeof cmd,
+                    "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - "
+                    "-vf format=p010le -c:v %s -preset p6 -cq %d -pix_fmt p010le%s -movflags +faststart \"%s\"",
+                    w, h, fps, codec.c_str(), qval, tag, out_path.c_str());
+    }
+  } else if (use_16bit_pipe) {
+    if (hdr10) {
+      std::snprintf(cmd, sizeof cmd,
+                    "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - "
+                    "-vf scale=in_range=full:out_range=tv:out_color_matrix=bt2020nc,format=yuv420p10le "
+                    "-c:v libx265 -preset slow -crf %d -pix_fmt yuv420p10le -tag:v hvc1 "
+                    "-colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084 -color_range tv -x265-params log-level=error \"%s\"",
+                    w, h, fps, qval, out_path.c_str());
+    } else {
+      std::snprintf(cmd, sizeof cmd,
+                    "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - "
+                    "-c:v libx265 -preset slow -crf %d -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error \"%s\"",
+                    w, h, fps, qval, out_path.c_str());
+    }
+  } else {
+    std::snprintf(cmd, sizeof cmd,
+                  "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s %dx%d -r %d -i - "
+                  "-c:v libx264 -preset medium -crf %d -pix_fmt yuv420p -movflags +faststart \"%s\"",
+                  w, h, fps, qval, out_path.c_str());
+  }
+  return std::string(cmd);
+}
+
 static int video(Cli& c) {
   auto& p = c.p;
   const double secs = c.seconds > 0 ? c.seconds : (c.clip == "flight" ? 15.0 : c.clip == "infall" ? 12.0 : 10.0);
@@ -2171,18 +2624,17 @@ static int video(Cli& c) {
     if (p.hr <= 0.0) { p.hr = 0.08; p.flare = 0.15; p.tau = 4.0; p.edge_soft = 0.12; if (p.turb <= 0.0) { p.turb = 1.2; p.turb_scale = 1.2; } }
     if (c.disk_rate <= 0.0) c.disk_rate = 20.0;
   }
-  char cmd[1024];
-  std::snprintf(cmd, sizeof cmd,
-                "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s %dx%d -r %d -i - -c:v libx264 -preset medium -crf %d "
-                "-pix_fmt yuv420p -movflags +faststart \"%s\"",
-                p.w, p.h, c.fps, c.crf, c.video.c_str());
-  FILE* ff = popen(cmd, "w");
+  const std::string vcodec = c.codec_set ? c.codec : "libx264";
+  const bool pipe16 = (vcodec == "hevc_nvenc" || vcodec == "av1_nvenc" || vcodec == "prores" || vcodec == "h265" || vcodec == "libx265" || p.hdr);
+  const std::string cmd = build_ffmpeg_pipe_cmd(vcodec, pipe16, p.w, p.h, c.fps, c.crf, p.hdr, c.video);
+  FILE* ff = popen(cmd.c_str(), "w");
   if (!ff) { std::fprintf(stderr, "could not launch ffmpeg\n"); return 1; }
   if (c.clip == "flight" && !c.cinematic) std::printf("(warning: the flight clip was designed with --cinematic)\n");
-  std::printf("video '%s': clip %s, %d frames (%.1f s at %d fps), %dx%d, %s, %d samples/frame, profile %s%s\n", c.video.c_str(), c.clip.c_str(), n, secs,
-              c.fps, p.w, p.h, prec_name(p.prec), p.samples, p.nt ? "nt" : "newtonian", c.cinematic ? ", CINEMATIC (aesthetic)" : "");
+  std::printf("video '%s': clip %s, %d frames (%.1f s at %d fps), %dx%d, %s, %d samples/frame, codec %s%s, profile %s%s\n", c.video.c_str(), c.clip.c_str(), n, secs,
+              c.fps, p.w, p.h, prec_name(p.prec), p.samples, vcodec.c_str(), pipe16 ? " (10-bit)" : "", p.nt ? "nt" : "newtonian", c.cinematic ? ", CINEMATIC (aesthetic)" : "");
   const auto t0 = Clock::now();
   std::vector<uint8_t> rgb;
+  std::vector<uint16_t> rgb16;
   double gpu_ms = 0;
   if (p.denoise) {
     std::string derr;
@@ -2208,8 +2660,13 @@ static int video(Cli& c) {
     p.frame_index = i;
     gpu_ms += kcuda::render(p);
     if (fl && c.hud_offline) draw_flight_hud(*fl, p, p.h);
-    kcuda::download_rgb(rgb);
-    if (std::fwrite(rgb.data(), 1, rgb.size(), ff) != rgb.size()) { std::fprintf(stderr, "write to ffmpeg failed (frame %d)\n", i); pclose(ff); return 1; }
+    if (pipe16) {
+      kcuda::download_rgb16(rgb16);
+      if (std::fwrite(rgb16.data(), 2, rgb16.size(), ff) != rgb16.size()) { std::fprintf(stderr, "write to ffmpeg failed (frame %d)\n", i); pclose(ff); return 1; }
+    } else {
+      kcuda::download_rgb(rgb);
+      if (std::fwrite(rgb.data(), 1, rgb.size(), ff) != rgb.size()) { std::fprintf(stderr, "write to ffmpeg failed (frame %d)\n", i); pclose(ff); return 1; }
+    }
     if (i % 60 == 0) { std::printf("  frame %d/%d (a=%.3f theta=%.1f phi=%.0f D=%.2f |beta|=%.3f)\n", i, n, p.a, p.theta_deg, p.phi_deg, p.dist, std::abs(p.beta[0]) + std::abs(p.beta[2])); std::fflush(stdout); }
   }
   const int rc = pclose(ff);
@@ -2236,7 +2693,7 @@ static void take_snapshot(const kcuda::Params& p, const std::string& observer) {
   std::ofstream f(std::string(base) + ".txt");
   char line[1024];
   std::snprintf(line, sizeof line, "--a %.9g --charge %.9g --lambda %.9g --theta %.9g --phi %.9g --dist %.9g --fov %.9g --rout %.9g --exposure %.9g --prec %s --tol %.3g --observer %s%s%s%s",
-                p.a, p.charge, p.lambda, p.theta_deg, p.phi_deg, p.dist, p.fov_deg, p.rout, p.exposure, p.prec == kcuda::Precision::Double ? "double" : p.prec == kcuda::Precision::Mixed ? "mixed" : "float", p.tol,
+                p.a, p.charge, p.lambda, p.theta_deg, p.phi_deg, p.dist, p.fov_deg, p.rout, p.exposure, prec_name(p.prec), p.tol,
                 observer.c_str(), p.nodisk ? " --nodisk" : "", p.nodoppler ? " --nodoppler" : "", p.nt ? "" : " --profile newtonian");
   f << "repro: v3_1-kerr-cuda-ui --nohud " << line << " --w " << p.w << " --h " << p.h << " --shot out.png\n";
   f << "hdr: " << p.w << "x" << p.h << " mean " << mean << " max " << mx << " pixels > 200x mean: " << big << " non-finite: " << nonfinite << "\n";
@@ -2245,6 +2702,7 @@ static void take_snapshot(const kcuda::Params& p, const std::string& observer) {
 
 struct App {
   BlendState bs;  // GRMHD time interpolation: which snapshots are resident
+  bhs::whorbit::State wo{}; double wo_th0 = 90.0, wo_ph0 = 0.0;  // free-fall wormhole orbit (panel / scenario)
   double wh_l_seen = 4.0;  // last value written to p.wh_lc by the loop (to detect changes made by the panel)
   double wh_l = 4.0;  // wormhole: signed position of the camera along l (wheel / travel / slider)
   bool snap = false;  // panel button: save the current frame + a command line that reproduces it
@@ -2255,29 +2713,48 @@ struct App {
   std::string denoise_msg;  // last denoiser error message (shown in the title)
   double lastx = 0, lasty = 0, look_dx = 0, look_dy = 0;  // accumulated mouse movement (px) since the last frame
   int dump_serial = 0;  // increments when another GRMHD dump is loaded (restarts the accumulation)
-#ifdef BHS_IMGUI
-  ui::State ust;  // ImGui panel (v3.1)
-#endif
+  std::unique_ptr<freefly::FreeFly> ff; bool ff_limit = false; double ff_q0 = 0, ff_th0 = 0, ff_ph0 = 0;  // free-fly camera (x, y, z, no gravity), its start for the reset
+  ui::FlightMap fmap;  // flight panel: orbit prediction and the path flown
+  ui::State ust;  // panel state (v3.1); without ImGui it only keeps the defaults the loop reads (resolution mode, free-fly speed, wormhole travel)
 };
 static void enter_flight(App& a) {
   if (a.c.p.wormhole || a.c.p.charge != 0 || a.c.p.lambda != 0) return;  // the ship is a Kerr geodesic pilot: not defined in the wormhole, Kerr-Newman or Schwarzschild-de Sitter metrics
   a.fl = std::make_unique<flight::Flight>(a.c.p.a, a.cam.dist, a.cam.theta * 180.0 / M_PI, a.cam.phi * 180.0 / M_PI, start_of(a.c.start));
   a.fl->timescale = a.c.timescale;
   a.fl->orbital_controls = true;  // W/S prograde/retrograde, A/D radial in/out (the panel / K switch to camera axes)
+  a.fmap.clear();
   a.fl->inertial = false;  // default: the view stays locked on the hole (basis turns with the position); the panel / L unlocks it (camera keeps its direction in space)
+}
+static void enter_free(App& a) {
+  if (a.fl) return;
+  const auto& p = a.c.p;
+  const double q = p.wormhole ? a.wh_l : a.cam.dist;
+  a.ff_q0 = q; a.ff_th0 = a.cam.theta; a.ff_ph0 = a.cam.phi;
+  a.ff = std::make_unique<freefly::FreeFly>(p.wormhole, q, a.cam.theta, a.cam.phi);
+  a.ff->whp.rho = p.wh_rho; a.ff->whp.ellis = p.wh_ellis; a.ff->whp.a = p.wh_a; a.ff->whp.M = p.wh_M;  // the throat profile r(l) for the angular rate
+  a.ff_limit = false;
+}
+static void leave_free(App& a) {  // back to the orbit view at the same place
+  const bool wh = a.c.p.wormhole;
+  if (wh) { a.wh_l = a.ff->q(); a.cam.dist = std::max(0.1, std::fabs(a.wh_l)); }
+  else a.cam.dist = a.ff->q();
+  a.cam.theta = a.ff->theta(); a.cam.phi = a.ff->phi();
+  a.cam.clamp();
+  a.ff.reset();
 }
 static void leave_flight(App& a) {
   const auto s = a.fl->state();
   a.cam.dist = s.r; a.cam.theta = s.theta; a.cam.phi = s.phi;
   a.cam.clamp();
   a.fl.reset();
+  a.fmap.clear();
 }
 static void on_scroll(GLFWwindow* w, double, double dy) {
 #ifdef BHS_IMGUI
   if (ui::wants_mouse()) return;
 #endif
   auto* a = static_cast<App*>(glfwGetWindowUserPointer(w));
-  if (a->fl) return;  // in flight the wheel does nothing (the distance is a consequence of the trajectory)
+  if (a->fl || a->ff) return;  // in flight the wheel does nothing (the distance is a consequence of the trajectory)
   if (a->c.p.wormhole) {  // wormhole: the wheel moves the camera along l and goes THROUGH the throat (scrolling forward = towards and past l = 0)
     a->wh_l -= dy * 0.12 * std::max(std::fabs(a->wh_l), 0.4);
     a->wh_l = std::min(60.0, std::max(-60.0, a->wh_l));
@@ -2299,7 +2776,7 @@ static void on_cursor(GLFWwindow* w, double x, double y) {
 #endif
   auto* a = static_cast<App*>(glfwGetWindowUserPointer(w));
   if (a->dragging) {
-    if (a->fl) { a->look_dx += x - a->lastx; a->look_dy += y - a->lasty; }
+    if (a->fl || a->ff) { a->look_dx += x - a->lastx; a->look_dy += y - a->lasty; }
     else { a->cam.phi -= (x - a->lastx) * 0.005; a->cam.theta -= (y - a->lasty) * 0.005; a->cam.clamp(); }
   }
   a->lastx = x; a->lasty = y;
@@ -2311,11 +2788,18 @@ static void on_key(GLFWwindow* w, int key, int, int act, int) {
 #endif
   if (act != GLFW_PRESS && act != GLFW_REPEAT) return;
   auto* a = static_cast<App*>(glfwGetWindowUserPointer(w));
-  auto& p = a->c.p;
+  [[maybe_unused]] auto& p = a->c.p;
   const bool in_flight = a->fl != nullptr;
   // The only shortcuts: Esc (quit), F1 (hide the panel, above), F (enter / leave the ship) and, in flight, the ship's own keys. Everything else is in the panel.
   if (key == GLFW_KEY_ESCAPE) glfwSetWindowShouldClose(w, GLFW_TRUE);
-  else if (key == GLFW_KEY_F && act == GLFW_PRESS) { if (in_flight) leave_flight(*a); else enter_flight(*a); }
+  else if (key == GLFW_KEY_F && act == GLFW_PRESS) { if (in_flight) leave_flight(*a); else if (a->ff) leave_free(*a); else enter_flight(*a); }
+  else if (a->ff) {  // free fly: its own keys
+    if (key == GLFW_KEY_H && act == GLFW_PRESS) a->hud = !a->hud;
+    else if (key == GLFW_KEY_R && act == GLFW_PRESS) a->ff->face_hole();
+    else if (key == GLFW_KEY_BACKSPACE && act == GLFW_PRESS) { a->ff = std::make_unique<freefly::FreeFly>(a->c.p.wormhole, a->ff_q0, a->ff_th0, a->ff_ph0); }
+    else if (key == GLFW_KEY_EQUAL || key == GLFW_KEY_KP_ADD) a->ust.free_speed = std::min(300.f, a->ust.free_speed * 1.25f);
+    else if (key == GLFW_KEY_MINUS || key == GLFW_KEY_KP_SUBTRACT) a->ust.free_speed = std::max(0.1f, a->ust.free_speed / 1.25f);
+  }
   else if (!in_flight) return;
   else if (key == GLFW_KEY_H && act == GLFW_PRESS) a->hud = !a->hud;
   else if (key == GLFW_KEY_Z && act == GLFW_PRESS) a->frozen = !a->frozen;
@@ -2337,9 +2821,16 @@ static int interactive(Cli& c) {
   a.hud = c.hud;
   if (!glfwInit()) { std::fprintf(stderr, "glfwInit failed\n"); return 1; }
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+#ifdef __APPLE__
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);  // macOS stops at OpenGL 4.1 (core profile needs forward compatibility)
+  glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+  const char* const kWindowTitle = "black-hole-sim v4.0 (Metal)";
+#else
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+  const char* const kWindowTitle = "black-hole-sim v4.0 (CUDA)";
+#endif
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-  GLFWwindow* win = glfwCreateWindow(c.p.w > 1920 ? 1280 : c.p.w, c.p.w > 1920 ? 720 : c.p.h, "black-hole-sim v3.1 (CUDA)", nullptr, nullptr);
+  GLFWwindow* win = glfwCreateWindow(c.p.w > 1920 ? 1280 : c.p.w, c.p.w > 1920 ? 720 : c.p.h, kWindowTitle, nullptr, nullptr);
   if (!win) { std::fprintf(stderr, "could not create the OpenGL window\n"); return 1; }
   glfwMakeContextCurrent(win);
   glfwSwapInterval(c.vsync ? 1 : 0);
@@ -2383,9 +2874,37 @@ static int interactive(Cli& c) {
   int frames = 0, total = 0, k = 0;
   const int max_samples = c.samples_set ? c.p.samples : 128;  // progressive samples when the scene is still
   std::vector<double> key, key_prev;
+  DebrisSim dsim;  // Level A: the cloud of --disk-model debris (the panel edits p.debris_*; the loop rebuilds, advances and uploads it)
   float ms = 0;
   double fps_smooth = 0;
   bool last_scaled = false;
+  a.ust.res_mode = c.res_mode; a.ust.res_custom_h = c.res_custom_h;
+  bool overlay_hud = false;  // true when ImGui draws the HUD at window resolution (otherwise the bitmap HUD at render resolution)
+#ifdef BHS_IMGUI
+  overlay_hud = imgui_ok;
+#endif
+  auto hud_string = [&]() -> std::string {  // the flight / orbit HUD text (the loop's current mode)
+    auto& p = a.c.p;
+    if (a.fl) {
+      const auto s = a.fl->state();
+      const auto cs = flight::center_shift(a.c.p.a, s, a.fl->basis(), kerr::isco(a.c.p.a), p.rout);
+      return flight::hud_text(a.ff ? "FREE FLY" : "FLIGHT", a.c.p.a, s, a.fl->pilot().consts(), cs, flight::accel_level(a.fl->level), a.fl->timescale, a.fl->captured(), a.frozen, true);
+    }
+    const pilot::State s{p.dist, p.theta_deg * M_PI / 180.0, p.phi_deg * M_PI / 180.0, Vec3{p.beta[0], p.beta[1], p.beta[2]}, 0, 0};
+    const auto cs = flight::center_shift(p.a, s, flight::Basis{}, kerr::isco(p.a), p.rout);
+    return flight::hud_text(a.ff ? "FREE FLY" : "ORBIT", p.a, s, pilot::Consts{p.a, 0, 0, 0}, cs, 0, 0, false, false, false);
+  };
+#ifdef BHS_IMGUI
+  auto apply_dump_requests = [&](const ui::Request& rq) {  // GRMHD playback (blend between snapshots / load): the same in every mode
+    auto& p = a.c.p; (void)p;
+        if (rq.blend) {
+          std::string gerr;
+          if (blend_step(a.bs, a.ust.dump_dir, rq.blend_idx, rq.blend_tau, gerr)) { a.c.p.a = kcuda::grmhd_spin(); ++a.dump_serial; }
+          else std::fprintf(stderr, "GRMHD: %s\n", gerr.c_str());
+        } else if (a.bs.active) { kcuda::grmhd_set_blend(-1.0, 2.0); a.bs.active = false; ++a.dump_serial; }  // stopped: back to the static snapshot idx0
+        if (rq.load_dump) { std::string gerr; if (kcuda::grmhd_load(rq.dump_path, gerr)) { a.c.p.a = kcuda::grmhd_spin(); ++a.dump_serial; a.bs = BlendState{}; } else std::fprintf(stderr, "GRMHD: %s\n", gerr.c_str()); }
+  };
+#endif
   while (!glfwWindowShouldClose(win)) {
     glfwPollEvents();
 #ifdef BHS_IMGUI
@@ -2400,7 +2919,7 @@ static int interactive(Cli& c) {
     const double dt = std::min(0.1, std::chrono::duration<double>(now - t_frame).count());  // limits the jump after pauses
     t_frame = now;
     if (dt > 0) fps_smooth = fps_smooth == 0 ? 1.0 / dt : 0.9 * fps_smooth + 0.1 / dt;
-    p.w = w; p.h = h;
+    { const auto rs = bhs::resolution::render_size(bhs::resolution::Mode(std::clamp(a.ust.res_mode, 0, bhs::resolution::kModes - 1)), w, h, a.ust.res_custom_h); p.w = rs.first; p.h = rs.second; }
     const char* mode_name = "ORBIT";
     if (a.fl) {
       mode_name = "FLIGHT";
@@ -2416,6 +2935,30 @@ static int interactive(Cli& c) {
       a.look_dx = a.look_dy = 0;
       a.fl->step(dt, ct, a.frozen);
       fill_flight_params(p, *a.fl);
+    } else if (a.ff) {
+      mode_name = "FREE FLY";
+      auto down = [&](int k) { return glfwGetKey(win, k) == GLFW_PRESS; };
+      freefly::Controls ct;
+      ct.fwd = (down(GLFW_KEY_W) ? 1.0 : 0.0) - (down(GLFW_KEY_S) ? 1.0 : 0.0);
+      ct.right = (down(GLFW_KEY_D) ? 1.0 : 0.0) - (down(GLFW_KEY_A) ? 1.0 : 0.0);
+      ct.up = (down(GLFW_KEY_SPACE) ? 1.0 : 0.0) - (down(GLFW_KEY_LEFT_SHIFT) ? 1.0 : 0.0);
+      const double roll = ((down(GLFW_KEY_E) ? 1.0 : 0.0) - (down(GLFW_KEY_Q) ? 1.0 : 0.0)) * 1.2 * dt;
+      a.ff->speed = a.ust.free_speed; a.ff->scale_with_distance = a.ust.free_scale;
+      a.ff->look(a.look_dx * 0.003, -a.look_dy * 0.003, roll); a.look_dx = a.look_dy = 0;
+      a.ff->step(dt, ct);
+      a.ff_limit = false;
+      if (!p.wormhole) {  // horizon (and the cosmological horizon): the camera stops there, it can only move away
+        const double qv = a.ff->q(), ok = kcuda::clamp_camera(p, qv, "static");
+        if (std::abs(ok - qv) > 1e-9) { a.ff->set_q(ok); a.ff_limit = true; }
+      }
+      const double qv = a.ff->q();
+      const auto lb = a.ff->local_basis();
+      p.dist = p.wormhole ? std::max(0.1, std::fabs(qv)) : qv;
+      if (p.wormhole) { p.wh_lc = qv; a.wh_l = qv; a.wh_l_seen = qv; }
+      p.theta_deg = std::min(179.5, std::max(0.5, a.ff->theta() * 180.0 / M_PI)); p.phi_deg = a.ff->phi() * 180.0 / M_PI;
+      p.beta[0] = p.beta[1] = p.beta[2] = 0.0;  // a ZAMO: at rest in the local frame
+      const Vec3* v[3] = {&lb.fwd, &lb.right, &lb.up}; double* dst[3] = {p.fwd, p.right, p.up};
+      for (int k = 0; k < 3; ++k) { dst[k][0] = v[k]->x; dst[k][1] = v[k]->y; dst[k][2] = v[k]->z; }
     } else {
       if (p.wormhole) {  // signed position along l: slider (p.wh_lc), wheel (a.wh_l), travel
         if (p.wh_lc != a.wh_l_seen) a.wh_l = p.wh_lc;  // the panel slider or a scenario changed it
@@ -2426,13 +2969,32 @@ static int interactive(Cli& c) {
       apply_observer(p, a.c.observer);
       if (p.wormhole && a.ust.wh_travel) { p.beta[0] = -double(a.ust.wh_speed); p.beta[1] = p.beta[2] = 0.0; }  // moving towards decreasing l: aberration of the travelling observer
       for (int i = 0; i < 3; ++i) { p.fwd[i] = i == 0 ? -1 : 0; p.right[i] = i == 2 ? 1 : 0; p.up[i] = i == 1 ? -1 : 0; }
+      if (p.wormhole && a.ust.wh_orbit_on) {  // free-fall geodesic: same pose as --wh-orbit, advanced in real time
+        bhs::wh::Params wp; wp.rho = p.wh_rho; wp.a = p.wh_a; wp.M = p.wh_M; wp.ellis = p.wh_ellis;
+        if (a.ust.wh_orbit_reset || std::fabs(a.wo.l) > 60.0 || a.ust.wh_tau > 120.0) {
+          a.wo = bhs::whorbit::from_local(wp, a.ust.wh_orbit_v[0], a.ust.wh_orbit_v[1], a.ust.wh_orbit_v[2]);
+          a.ust.wh_tau = 0.0; a.ust.wh_orbit_reset = false; a.wo_th0 = p.theta_deg; a.wo_ph0 = p.phi_deg;
+        } else { bhs::whorbit::advance(wp, a.wo, dt * double(a.ust.wh_orbit_rate)); a.ust.wh_tau += dt * double(a.ust.wh_orbit_rate); }
+        const auto pl = bhs::whorbit::plane_from(a.wo_th0 * M_PI / 180.0, a.wo_ph0 * M_PI / 180.0, double(a.ust.wh_orbit_v[3]) * M_PI / 180.0);
+        const auto po = bhs::whorbit::pose(wp, pl, a.wo);
+        p.wh_lc = po.l; a.wh_l = po.l; a.wh_l_seen = po.l; a.cam.dist = std::max(0.1, std::fabs(po.l)); p.dist = a.cam.dist;
+        p.theta_deg = po.theta * 180.0 / M_PI; p.phi_deg = po.phi * 180.0 / M_PI;
+        for (int k = 0; k < 3; ++k) p.beta[k] = po.beta[k];
+        const double bn = std::sqrt(po.beta[0] * po.beta[0] + po.beta[1] * po.beta[1] + po.beta[2] * po.beta[2]);
+        if (bn > 1e-9) {
+          set_camera_basis(p, bhs::whorbit::camera_basis(po, double(a.ust.wh_orbit_v[2])));
+        }
+      }
     }
+    if (p.model == 6) { std::string derr; if (dsim.sync(p, derr)) ++a.dump_serial; else if (!derr.empty()) { std::fprintf(stderr, "debris: %s\n", derr.c_str()); p.model = 0; p.nodisk = true; } }
     // everything that affects the image; any change (mouse, keys, spin, flight) restarts the accumulation
     key = {double(p.w), double(p.h), p.a, p.dist, p.theta_deg, p.phi_deg, p.exposure, p.sky_exposure, double(p.nodisk), double(p.nodoppler), double(p.noshift), double(p.uniform_disk), double(p.smooth_disk),
            double(int(p.prec)), double(p.nt), p.beta[0], p.beta[1], p.beta[2], double(int(p.tonemap)), p.bloom, p.beaming, p.clamp_lum, p.fcol, double(p.limb), double(p.expose_physical), p.edge_soft, p.edge_noise, p.hr, p.tau, p.flare,
            p.fwd[0], p.fwd[1], p.fwd[2], p.right[0], p.right[1], p.right[2], p.up[0], p.up[1], p.up[2], double(a.hud), p.glare, p.grain, p.vignette, p.chroma, double(p.denoise),
            p.charge, p.lambda, double(p.wormhole), double(p.wh_ellis), p.wh_lc, p.wh_rho, p.fov_deg, p.rin, p.rout, double(p.model), p.hr, p.tau, p.flare, p.turb, p.disk_time, double(p.slowlight),
-           p.ne0, p.plasma_beta, p.theta_e_max, p.rhigh, p.munit, p.tb_lo, p.tb_hi, double(p.emission), double(p.electrons), double(p.hdr), double(a.dump_serial)};
+           p.ne0, p.plasma_beta, p.theta_e_max, p.rhigh, p.munit, p.tb_lo, p.tb_hi, double(p.emission), double(p.electrons), double(p.hdr), double(a.dump_serial), p.debris_gain, p.sph_lo, p.sph_hi,
+           double(p.wavefront), double(p.adaptive), double(p.debris_gridless), p.debris_radius,
+           double(p.debris_rt), double(p.polarized), double(p.pol_view), p.grmhd_sigma_cut};
     const bool changed = key != key_prev;
     key_prev = key;
     // reduced resolution only while the scene changes (--move-scale); when it stops, it restarts accumulating at full resolution
@@ -2440,40 +3002,54 @@ static int interactive(Cli& c) {
     const bool restart = changed || last_scaled;
     last_scaled = scaled_now;
     kcuda::Params q = p;
-    if (scaled_now) { q.w = std::max(16, int(w * c.move_scale)); q.h = std::max(16, int(h * c.move_scale)); }
+    if (scaled_now) { q.w = std::max(16, int(p.w * c.move_scale)); q.h = std::max(16, int(p.h * c.move_scale)); }
     if (restart) { kcuda::set_size(q.w, q.h); kcuda::accum_reset(); k = 0; }
     const bool converged = k >= max_samples && !restart;
     if (!converged) {
       ms = kcuda::accum_sample(q, k++);
       kcuda::resolve(q);
-      if (a.hud) {
-        if (a.fl) {
-          const auto s = a.fl->state();
-          const auto cs = flight::center_shift(a.c.p.a, s, a.fl->basis(), kerr::isco(a.c.p.a), p.rout);
-          kcuda::hud_draw(flight::hud_text(mode_name, a.c.p.a, s, a.fl->pilot().consts(), cs, flight::accel_level(a.fl->level), a.fl->timescale, a.fl->captured(), a.frozen, true), std::max(1, q.h / 540), true);
-        } else {
-          const pilot::State s{p.dist, p.theta_deg * M_PI / 180.0, p.phi_deg * M_PI / 180.0, Vec3{p.beta[0], p.beta[1], p.beta[2]}, 0, 0};
-          const auto cs = flight::center_shift(p.a, s, flight::Basis{}, kerr::isco(p.a), p.rout);
-          kcuda::hud_draw(flight::hud_text(mode_name, p.a, s, pilot::Consts{p.a, 0, 0, 0}, cs, 0, 0, false, false, false), std::max(1, q.h / 540), true);
-        }
+      if (q.polarized && q.model == 2) {
+        a.ust.evpa_gx = 36; a.ust.evpa_gy = 24;
+        kcuda::download_evpa_grid(a.ust.evpa_gx, a.ust.evpa_gy, a.ust.evpa_grid, a.ust.pol_sum);
+      } else {
+        a.ust.pol_sum = kcuda::PolSummary{};
       }
+      if (!overlay_hud) { std::string why; if (!kcuda::supported(q, why)) kcuda::hud_draw("!NOT AVAILABLE IN THIS RENDERER YET:\n!" + why, std::max(1, q.h / 540)); }
+      if (a.hud && !overlay_hud) { const std::string t = hud_string(); kcuda::hud_draw(t, std::max(1, q.h / 540), true); }
     } else glfwWaitEventsTimeout(0.05);  // converged image: do not spend GPU
     if (a.snap) { a.snap = false; take_snapshot(p, a.c.observer); }
     kcuda::gl_copy();
     const bool scaled = kcuda::render_w() != w || kcuda::render_h() != h;
-    gl::BlitNamedFramebuffer(fbo, 0, 0, 0, kcuda::render_w(), kcuda::render_h(), 0, h, w, 0, GL_COLOR_BUFFER_BIT, scaled ? GL_LINEAR : GL_NEAREST);
+    gl::BlitNamedFramebuffer(fbo, 0, 0, 0, kcuda::render_w(), kcuda::render_h(), 0, h, w, 0, GL_COLOR_BUFFER_BIT, scaled && a.ust.res_smooth ? GL_LINEAR : GL_NEAREST);
 #ifdef BHS_IMGUI
     if (imgui_ok) {
+      if (a.ust.pol_evpa && p.polarized && p.model == 2 && a.ust.pol_sum.i_max > 0.0)
+        ui::evpa_overlay(a.ust.evpa_grid, a.ust.evpa_gx, a.ust.evpa_gy, a.ust.pol_sum.i_max);
       a.ust.in_flight = a.fl != nullptr;
-      if (a.fl) {
+      if (a.ff) {
+        ui::FreeInfo fi; fi.q = a.ff->q(); fi.theta_deg = a.ff->theta() * 180.0 / M_PI; fi.phi_deg = a.ff->phi() * 180.0 / M_PI; fi.wormhole = p.wormhole; fi.at_limit = a.ff_limit; fi.hud = a.hud;
+        fi.speed = a.ust.free_speed * (a.ust.free_scale ? std::max(0.3, std::fabs(fi.q) / 10.0) : 1.0);
+        apply_dump_requests(ui::animate(a.ust, p, dt));  // the disk / debris / GRMHD animation goes on in free fly
+        const ui::FreeReq fr = ui::draw_free(a.ust, fps_smooth, fi);
+        if (fr.face_hole) a.ff->face_hole();
+        if (fr.reset) { const auto w0 = a.ff->whp; a.ff = std::make_unique<freefly::FreeFly>(p.wormhole, a.ff_q0, a.ff_th0, a.ff_ph0); a.ff->whp = w0; }
+        if (fr.toggle_hud) a.hud = !a.hud;
+        if (fr.leave) leave_free(a);
+      } else if (a.fl) {
         ui::FlightInfo fi; { const auto s = a.fl->state(); fi.paused = a.frozen; fi.hud = a.hud; fi.view_free = a.fl->inertial; fi.orbital_controls = a.fl->orbital_controls; fi.assisting = a.fl->assist != flight::Flight::Assist::Off;
-          fi.level = a.fl->level; fi.timescale = a.fl->timescale; fi.r = s.r; fi.speed = norm(s.beta); fi.v_radial = s.beta.x; fi.v_circ = a.fl->circular_speed(); fi.r_isco = kerr::isco(a.c.p.a); fi.assist = a.fl->assist_name(); }
+          fi.level = a.fl->level; fi.timescale = a.fl->timescale; fi.r = s.r; fi.speed = norm(s.beta); fi.v_radial = s.beta.x; fi.v_circ = a.fl->circular_speed(); fi.r_isco = kerr::isco(a.c.p.a); fi.assist = a.fl->assist_name();
+          // orbit map: re-predict when the constants change (a thruster fired) and every 20 frames (the start of the path is the ship's position); the flown path every 0.1 s of real time
+          auto& m = a.fmap; const auto& c0 = a.fl->pilot().consts();
+          if (!m.have || m.frame++ % 20 == 0 || std::abs(c0.E - m.E) > 1e-12 || std::abs(c0.L - m.L) > 1e-12 || std::abs(c0.Q - m.Q) > 1e-12) { m.pv = bhs::orbit::predict(a.fl->pilot()); m.have = true; m.E = c0.E; m.L = c0.L; m.Q = c0.Q; }
+          m.trail_clock += dt; if (m.trail_clock > 0.1 && !a.frozen) { m.trail_clock = 0; m.trail.push_back({s.r, s.theta, s.phi}); if (m.trail.size() > 900) m.trail.erase(m.trail.begin(), m.trail.begin() + 100); }
+          fi.map = &m; fi.spin = a.c.p.a; fi.r_horizon = kerr::horizon(a.c.p.a); fi.r_photon = 2.0 * (1.0 + std::cos(2.0 / 3.0 * std::acos(-a.c.p.a))); fi.ship = {s.r, s.theta, s.phi}; }
+        apply_dump_requests(ui::animate(a.ust, p, dt));  // ... and in flight
         const ui::FlightReq fr = ui::draw_flight(a.ust, fps_smooth, fi);
         if (fr.circularize) a.fl->circularize();
         if (fr.go_to) a.fl->go_to(fr.go_to_r);
         if (fr.cancel_assist) a.fl->cancel_assist();
         if (fr.toggle_orbital) a.fl->orbital_controls = !a.fl->orbital_controls;
-        if (fr.reset) { a.fl->reset(); a.frozen = false; }
+        if (fr.reset) { a.fl->reset(); a.frozen = false; a.fmap.clear(); }
         if (fr.face_hole) a.fl->face_hole();
         if (fr.toggle_lock) a.fl->inertial = !a.fl->inertial;
         if (fr.toggle_pause) a.frozen = !a.frozen;
@@ -2485,13 +3061,15 @@ static int interactive(Cli& c) {
       else {
         ui::Camera uc{a.cam.theta * 180.0 / M_PI, a.cam.phi * 180.0 / M_PI, a.cam.dist};
         const ui::Camera uc0 = uc;
-        ui::Perf perf{fps_smooth, double(ms), std::max(0, k)};
+        ui::Perf perf{fps_smooth, double(ms), std::max(0, k), kcuda::render_w(), kcuda::render_h(), w, h};
         ui::Request rq = ui::draw(a.ust, p, uc, a.c.observer, a.c.cinematic, perf, dt);
         if (uc.theta_deg != uc0.theta_deg || uc.phi_deg != uc0.phi_deg || uc.dist != uc0.dist) { a.cam.theta = uc.theta_deg * M_PI / 180.0; a.cam.phi = uc.phi_deg * M_PI / 180.0; a.cam.dist = uc.dist; a.cam.clamp(); }
         if (rq.toggle_flight) enter_flight(a);
+        if (rq.toggle_free) enter_free(a);
         if (rq.want_screenshot) a.snap = true;
         if (rq.toggle_cinematic) { a.c.cinematic = !a.c.cinematic; apply_cinematic(p, a.c.cinematic); }
         if (rq.apply_setup) {
+          a.ust.wh_orbit_on = rq.setup.wh_orbit; for (int k = 0; k < 4; ++k) a.ust.wh_orbit_v[k] = rq.setup.wh_orbit_v[k]; a.ust.wh_orbit_reset = true;
           p = rq.setup.p; a.c.observer = rq.setup.observer; a.c.cinematic = rq.setup.cinematic; apply_cinematic(p, a.c.cinematic);
           a.cam.theta = rq.setup.cam.theta_deg * M_PI / 180.0; a.cam.phi = rq.setup.cam.phi_deg * M_PI / 180.0; a.cam.dist = rq.setup.cam.dist; a.cam.clamp();
           if (!rq.setup.grmhd.empty()) {
@@ -2500,14 +3078,24 @@ static int interactive(Cli& c) {
             else { std::fprintf(stderr, "GRMHD: %s\n", gerr.c_str()); p.model = 0; p.nodisk = true; }
           }
         }
-        if (rq.blend) {
-          std::string gerr;
-          if (blend_step(a.bs, a.ust.dump_dir, rq.blend_idx, rq.blend_tau, gerr)) { p.a = kcuda::grmhd_spin(); ++a.dump_serial; }
-          else std::fprintf(stderr, "GRMHD: %s\n", gerr.c_str());
-        } else if (a.bs.active) { kcuda::grmhd_set_blend(-1.0, 2.0); a.bs.active = false; ++a.dump_serial; }  // stopped: back to the static snapshot idx0
-        if (rq.load_dump) { std::string gerr; if (kcuda::grmhd_load(rq.dump_path, gerr)) { p.a = kcuda::grmhd_spin(); ++a.dump_serial; a.bs = BlendState{}; } else std::fprintf(stderr, "GRMHD: %s\n", gerr.c_str()); }
+        apply_dump_requests(rq);
+      }
+      {  // HUD at window resolution on top of the scaled image
+        std::string why;
+        if (!kcuda::supported(q, why)) ui::hud_overlay("!NOT AVAILABLE IN THIS RENDERER YET:\n!" + why, false);
+        else if (a.hud) ui::hud_overlay(hud_string(), true);
       }
       ui::render();
+    }
+#endif
+#if !defined(__APPLE__)
+    if (!c.dump_frame.empty() && c.autoexit && total + 1 >= c.autoexit) {
+      std::vector<uint8_t> px(size_t(fw) * fh * 3), rgb(px.size());
+      using PixelStoreFn = void (*)(unsigned, int); using ReadBufferFn = void (*)(unsigned); using ReadPixelsFn = void (*)(int, int, int, int, unsigned, unsigned, void*);
+      const auto ps = reinterpret_cast<PixelStoreFn>(glfwGetProcAddress("glPixelStorei")); const auto rb = reinterpret_cast<ReadBufferFn>(glfwGetProcAddress("glReadBuffer")); const auto rp = reinterpret_cast<ReadPixelsFn>(glfwGetProcAddress("glReadPixels"));
+      if (ps && rb && rp) { ps(0x0D05 /*GL_PACK_ALIGNMENT*/, 1); rb(0x0405 /*GL_BACK*/); rp(0, 0, fw, fh, 0x1907 /*GL_RGB*/, 0x1401 /*GL_UNSIGNED_BYTE*/, px.data()); }
+      for (int y = 0; y < fh; ++y) std::memcpy(&rgb[size_t(y) * fw * 3], &px[size_t(fh - 1 - y) * fw * 3], size_t(fw) * 3);
+      if (!png::write_file(c.dump_frame, png::encode_rgb(fw, fh, rgb))) std::fprintf(stderr, "error writing %s\n", c.dump_frame.c_str());
     }
 #endif
     glfwSwapBuffers(win);
@@ -2516,7 +3104,7 @@ static int interactive(Cli& c) {
     if (dtt >= 0.5) {
       char t[320];
       const char* cap = a.fl && a.fl->captured() ? " | HORIZON: simulation paused" : "";
-      std::snprintf(t, sizeof t, "black-hole-sim v3.1 CUDA %s%s | %.0f fps | sample %.2f ms | N=%d | a=%.3f r=%.1f theta=%.0f %s %s %s bloom=%.2f beaming=%.2f%s%s%s",
+      std::snprintf(t, sizeof t, "black-hole-sim v4.0 " BHS_BACKEND_NAME " %s%s | %.0f fps | sample %.2f ms | N=%d | a=%.3f r=%.1f theta=%.0f %s %s %s bloom=%.2f beaming=%.2f%s%s%s",
                     mode_name, a.c.cinematic ? " [CINEMATIC: aesthetic, not physical]" : "", frames / dtt, ms, std::min(k, max_samples), p.a, p.dist, p.theta_deg,
                     prec_name(p.prec), p.nt ? "NT" : "newt", p.tonemap == kcuda::Tonemap::Aces ? "aces" : "reinhard", p.bloom, p.beaming,
                     p.nodoppler ? " | no Doppler" : "", p.nodisk ? " | no disk" : "", cap);
@@ -2648,16 +3236,8 @@ static int route_main(Cli& c) {
     const int fa = ci * c.chunk, fb = std::min((ci + 1) * c.chunk, F) - 1;
     const std::string file = chunk_name(dir, ci, c.codec), marker = file + ".done";
     if (c.resume && std::filesystem::exists(marker)) { std::printf("  chunk %d (frames %d-%d): already done, skipped\n", ci, fa, fb); continue; }
-    char cmd[1536];
-    if (c.codec == "prores" && p.hdr)  // v2.5: PQ/BT.2020 values in 16-bit RGB -> BT.2020nc 10-bit YCbCr, limited range, with colour tags
-      std::snprintf(cmd, sizeof cmd, "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - -vf scale=in_range=full:out_range=tv:out_color_matrix=bt2020nc,format=yuv422p10le "
-                    "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084 -color_range tv \"%s\"", p.w, p.h, r.fps, file.c_str());
-    else if (c.codec == "prores")
-      std::snprintf(cmd, sizeof cmd, "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le \"%s\"", p.w, p.h, r.fps, file.c_str());
-    else
-      std::snprintf(cmd, sizeof cmd, "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb48le -s %dx%d -r %d -i - -c:v libx265 -preset slow -crf %d -pix_fmt yuv420p10le -tag:v hvc1 "
-                    "-x265-params log-level=error \"%s\"", p.w, p.h, r.fps, c.crf16, file.c_str());
-    FILE* ff = popen(cmd, "w");
+    const std::string cmd = build_ffmpeg_pipe_cmd(c.codec, true, p.w, p.h, r.fps, c.crf16, p.hdr, file);
+    FILE* ff = popen(cmd.c_str(), "w");
     if (!ff) { std::fprintf(stderr, "could not launch ffmpeg\n"); return 1; }
     for (int f = fa; f <= fb; ++f) {
       render_route_frame(r, traj, p, f, N, c.shutter);
@@ -2774,12 +3354,12 @@ static int selftest_v22b(const Cli& c) {
       const double nu_em = base.nu_ghz * 1e9 / g[i].g;
       const double j = synch::j_I(ne, thE, B, g[i].sinB, nu_em), al = synch::alpha_nu(ne, thE, B, g[i].sinB, nu_em);
       wrho = std::max(wrho, std::abs(g[i].rho - rho) / rho); wth = std::max(wth, std::abs(g[i].thE - thE) / thE); wB = std::max(wB, std::abs(g[i].B - B) / B);
-      if (j > 1e-300) { wj = std::max(wj, std::abs(g[i].j - j) / j); wa = std::max(wa, std::abs(g[i].alpha - al) / al); }
+      if (j > GPU_LIM(1e-300, 1e-30)) { const double ej = std::abs(g[i].j - j) / j, ea = std::abs(g[i].alpha - al) / al; if (std::getenv("BHS_DEBUG") && (ej > 1e-2 || ea > 1e-2)) std::printf("   r=%.3f mu=%.3f L=%.3f: j gpu %.3e ref %.3e | alpha gpu %.3e ref %.3e | thE %.3f B %.3e\n", in[3 * i], in[3 * i + 1], in[3 * i + 2], g[i].j, j, g[i].alpha, al, thE, B); wj = std::max(wj, ej); wa = std::max(wa, ea); }
       ++used;
     }
-    check(used > 200 && wrho < 1e-9 && wth < 1e-9, "density and Theta_e GPU vs core (double)", std::max(wrho, wth), 1e-9);
-    check(wB < 1e-9, "magnetic field B GPU vs core", wB, 1e-9);
-    check(wj < 1e-6 && wa < 1e-6, "emissivity j and absorption alpha GPU vs core (same g and sinB)", std::max(wj, wa), 1e-6);
+    check(used > 200 && wrho < GPU_LIM(1e-9, 5e-4) && wth < GPU_LIM(1e-9, 5e-4), "density and Theta_e GPU vs core (double)", std::max(wrho, wth), GPU_LIM(1e-9, 5e-4));
+    check(wB < GPU_LIM(1e-9, 5e-4), "magnetic field B GPU vs core", wB, GPU_LIM(1e-9, 5e-4));
+    check(wj < GPU_LIM(1e-6, 5e-3) && wa < GPU_LIM(1e-6, 5e-3), "emissivity j and absorption alpha GPU vs core (same g and sinB)", std::max(wj, wa), GPU_LIM(1e-6, 5e-3));
     {  // v2.2b3: the same with the Leung fit (K_2 by A&S polynomial in double vs std::cyl_bessel_k)
       kcuda::Params bl = base; bl.emission = 1; bl.theta_e_min = 0.5;
       std::vector<kcuda::TorusPoint> gl; kcuda::torus_batch(bl, in, gl);
@@ -2794,7 +3374,7 @@ static int selftest_v22b(const Cli& c) {
         const double j = synch::j_I_leung(ne, thE, B, gl[i].sinB, nu_em), al = synch::alpha_nu(ne, thE, B, gl[i].sinB, nu_em, 1);
         if (j > 1e-12 * jmx) { wjl = std::max(wjl, std::abs(gl[i].j - j) / j); wal = std::max(wal, std::abs(gl[i].alpha - al) / al); ++ul; }
       }
-      check(ul > 100 && wjl < 2e-6 && wal < 2e-6, "Leung: j and alpha GPU (polynomial K_2) vs core (cyl_bessel_k)", std::max(wjl, wal), 2e-6);
+      check(ul > 100 && wjl < GPU_LIM(2e-6, 2e-3) && wal < GPU_LIM(2e-6, 2e-3), "Leung: j and alpha GPU (polynomial K_2) vs core (cyl_bessel_k)", std::max(wjl, wal), GPU_LIM(2e-6, 2e-3));
     }
     // the production path (float) vs the reference one (double), at the same points
     std::vector<kcuda::TorusPoint> gf;
@@ -2827,7 +3407,7 @@ static int selftest_v22b(const Cli& c) {
       const double gamma = std::sqrt(Sig * Del / A) * u.ut;
       worst = std::max(worst, std::abs(g[i].sinB * gamma - 1.0));
     }
-    check(worst < 1e-9, "L = 0: sin(theta_B) = 1/gamma (aberration of the toroidal field)", worst, 1e-9);
+    check(worst < GPU_LIM(1e-9, 1e-6), "L = 0: sin(theta_B) = 1/gamma (aberration of the toroidal field)", worst, GPU_LIM(1e-9, 1e-6));
   }
   {  // v2.2b3: angular scale and flux in Jy. a = 0: |b| = r sin(alpha_loc)/sqrt(1-2/r) exact (Schwarzschild, static observer)
     kcuda::Params q = base; q.a = 0.0; q.dist = 150.0; q.theta_deg = 40.0; q.fov_deg = 12.0; q.w = 32; q.h = 32; q.rout = 16.0; q.prec = kcuda::Precision::Float; q.ne0 = 1e2; q.samples = 1;
@@ -3138,11 +3718,85 @@ static int radio_cal(Cli& c) {
   return 0;
 }
 
+static std::vector<std::string> tokenize_batch_line(const std::string& line) {
+  std::vector<std::string> out;
+  std::string cur;
+  bool in_s = false, in_d = false, has = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    const char ch = line[i];
+    if (!in_s && !in_d && ch == '#') break;
+    if (ch == '\'' && !in_d) { in_s = !in_s; has = true; continue; }
+    if (ch == '"' && !in_s) { in_d = !in_d; has = true; continue; }
+    if (ch == '\\' && !in_s && i + 1 < line.size()) { cur += line[++i]; has = true; continue; }
+    if (!in_s && !in_d && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')) {
+      if (has || !cur.empty()) { out.push_back(cur); cur.clear(); has = false; }
+      continue;
+    }
+    cur += ch;
+    has = true;
+  }
+  if (has || !cur.empty()) out.push_back(cur);
+  return out;
+}
+
+static int run_batch(Cli& base_c, DebrisSim& dsim) {
+  std::ifstream ifs;
+  std::istream* in = &std::cin;
+  if (base_c.batch_file != "-") {
+    ifs.open(base_c.batch_file);
+    if (!ifs) { std::fprintf(stderr, "--batch: cannot open '%s'\n", base_c.batch_file.c_str()); return 1; }
+    in = &ifs;
+  }
+  const auto t0 = Clock::now();
+  std::string line;
+  std::string loaded_grmhd = base_c.grmhd_file;
+  int jobs = 0;
+  while (std::getline(*in, line)) {
+    const auto toks = tokenize_batch_line(line);
+    if (toks.empty()) continue;
+    std::vector<const char*> argv_vec;
+    argv_vec.reserve(toks.size() + 1);
+    argv_vec.push_back("v4_0-metric-api");
+    for (const auto& tk : toks) argv_vec.push_back(tk.c_str());
+    Cli jc = base_c;
+    jc.batch_file.clear();
+    jc.batch_active = true;
+    jc.runs = 1;
+    apply_args(int(argv_vec.size()), argv_vec.data(), jc);
+    if (jc.nosky) jc.p.use_sky = false;  // the sky is loaded once, from the first command line; a job may still switch it off
+    clamp_float_tol(jc.p);               // as a --shot run does: without it a float job ran at the double default, 1e-8
+    std::string err, why;
+    if (!kcuda::supported(jc.p, why)) { std::fprintf(stderr, "batch job %d skipped (%s)\n", jobs + 1, why.c_str()); return 1; }
+    if (!jc.grmhd_file.empty() && jc.grmhd_file != loaded_grmhd) {
+      if (!kcuda::grmhd_load(jc.grmhd_file, err)) { std::fprintf(stderr, "batch --grmhd: %s\n", err.c_str()); return 1; }
+      jc.p.a = kcuda::grmhd_spin();
+      loaded_grmhd = jc.grmhd_file;
+    } else if (!jc.grmhd_file.empty() && jc.p.model == 2 && kcuda::grmhd_loaded()) {
+      jc.p.a = kcuda::grmhd_spin();
+    }
+    if (jc.p.model == 6 || (jc.p.model == 0 && jc.p.debris_overlay)) {
+      std::string derr;
+      if (dsim.sync(jc.p, derr)) {
+        if (!dsim.info.empty()) std::printf("  %s\n", dsim.info.c_str());
+      } else if (!derr.empty()) {
+        std::fprintf(stderr, "batch debris: %s\n", derr.c_str());
+        return 1;
+      }
+    }
+    if (jc.shot.empty()) { std::fprintf(stderr, "batch line %d missing --shot\n", jobs + 1); return 1; }
+    if (shot(jc) != 0) return 1;
+    ++jobs;
+  }
+  const double wall = std::chrono::duration<double>(Clock::now() - t0).count();
+  std::printf("batch complete: %d jobs in %.3f s (%.3f s/job)\n", jobs, wall, jobs ? wall / jobs : 0.0);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   g_argc = argc;
   Cli c = parse(argc, argv);
   if (c.help) { print_help(); return 0; }
-  const bool is_interactive = c.shot.empty() && !c.selftest && c.video.empty() && !c.radio_cal;
+  const bool is_interactive = c.shot.empty() && !c.selftest && c.video.empty() && !c.radio_cal && c.batch_file.empty();
   if (is_interactive && !c.prec_set) { c.p.prec = kcuda::Precision::Float; c.p.tol = 2e-5; }  // real time: float (see the notes)
   if (c.nosky) c.sky.clear();
   else {
@@ -3150,13 +3804,16 @@ int main(int argc, char** argv) {
     if (f) std::fclose(f); else { std::printf("sky not found (%s): black background (code/tools/fetch_sky.sh)\n", c.sky.c_str()); c.sky.clear(); }
   }
   c.p.use_sky = !c.sky.empty();
-  if (c.p.prec == kcuda::Precision::Float && c.p.tol < 1e-6) {
-    std::printf("warning: tol %g is unreachable in float; using 2e-5\n", c.p.tol);
-    c.p.tol = 2e-5;
-  }
+  clamp_float_tol(c.p);
   std::string err;
   if (!kcuda::init(c.sky, err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
   if (!c.sky2.empty() && !kcuda::load_sky2(c.sky2, err)) { std::fprintf(stderr, "--sky2: %s\n", err.c_str()); return 1; }
+  DebrisSim dsim;
+  if (c.p.model == 6 || (c.p.model == 0 && c.p.debris_overlay)) {  // Level A / C2 SPH overlay
+    std::string derr;
+    if (!dsim.sync(c.p, derr)) { std::fprintf(stderr, "--disk-model debris: %s\n", derr.empty() ? "no grid" : derr.c_str()); return 1; }
+    std::printf("%s\n", dsim.info.c_str());
+  }
   if (!c.grmhd_file.empty()) {
     const auto tg0 = Clock::now();
     if (!kcuda::grmhd_load(c.grmhd_file, err)) { std::fprintf(stderr, "--grmhd: %s\n", err.c_str()); return 1; }
@@ -3195,7 +3852,12 @@ int main(int argc, char** argv) {
   if (!c.ui_sheet.empty()) return ui_scenarios(c, c.ui_sheet);
 #endif
   if (c.selftest) return selftest(c);
+  {  // a backend that does not implement the requested physics must say so instead of drawing something else (Metal: see combos.hpp / notes/physics/42-metal-port.md)
+    std::string why;
+    if ((!c.shot.empty() || !c.video.empty() || !c.route_file.empty() || c.radio_cal) && !kcuda::supported(c.p, why)) { std::fprintf(stderr, "not available in this renderer: %s\n", why.c_str()); return 1; }
+  }
   if (c.radio_cal) return radio_cal(c);
+  if (!c.batch_file.empty()) return run_batch(c, dsim);
   if (!c.route_file.empty()) return route_main(c);
   if (!c.video.empty()) { if (!c.prec_set) { c.p.prec = kcuda::Precision::Float; c.p.tol = 2e-5; } if (c.p.rin < 0) c.p.rin = -1; return video(c); }
   if (!c.shot.empty()) return shot(c);

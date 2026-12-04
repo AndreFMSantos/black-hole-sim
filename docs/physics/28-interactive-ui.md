@@ -6,7 +6,7 @@ updated: 2026-11-16
 
 # v3.1 — Interactive UI with Dear ImGui (2026-11-15; fixes 2026-11-16)
 
-André's request: a UI to choose among the versions/options and test them in real time. Decision: **Dear ImGui** (MIT) on top of the existing interactive loop (GLFW + OpenGL + CUDA), optional at build time: without `code/third_party/imgui` the app compiles with the bitmap HUD as before. The app lives in `apps/v3_1-kerr-cuda-ui/` (see `AGENTS.md` §3).
+The author's request: a UI to choose among the versions/options and test them in real time. Decision: **Dear ImGui** (MIT) on top of the existing interactive loop (GLFW + OpenGL + CUDA), optional at build time: without `code/third_party/imgui` the app compiles with the bitmap HUD as before. The app lives in `apps/v3_1-kerr-cuda-ui/` (see `code/apps/`).
 
 ## How to run
 ```bash
@@ -25,13 +25,13 @@ Restrictions (as in the CLI): charge/Λ/wormhole only with a thin disk (or none)
 - `v3_1_ui_wormhole_sky2` (with the real skies): the wormhole scenarios must change the image when the 2nd sky is on (`--no-sky2` turns it off).
 - `v3_1_ui_english`: scans the UI/HUD strings for Portuguese.
 
-## Fixes of 2026-11-16 (André's feedback)
-1. **Mouse could not move horizontally.** Root cause: `render.cu` had `k.phi = p.phi_deg * M_PI / 180.0;` **inside a `//` comment** since v2.7 (the camera azimuth never reached the kernel; only `theta` and `dist` worked). Fix: the assignment on its own line; test `selftest_camera_phi` (a hot spot at a fixed azimuth makes the image depend on the camera φ without needing a sky: 0 → 90° changes the image by 3.8 %, 360° = 0° to 1e-9). Backported to the `v2x` snapshot (`tools/refactor/extract_versions.sh`); v06b–v09 were not affected. Side effect: GPU renders with `--phi ≠ 0` made since v2.7 (time-lapse, some assets) ignored the azimuth; see `tasks.md`.
+## Fixes of 2026-11-16 (the author's feedback)
+1. **Mouse could not move horizontally.** Root cause: `render.cu` had `k.phi = p.phi_deg * M_PI / 180.0;` **inside a `//` comment** since v2.7 (the camera azimuth never reached the kernel; only `theta` and `dist` worked). Fix: the assignment on its own line; test `selftest_camera_phi` (a hot spot at a fixed azimuth makes the image depend on the camera φ without needing a sky: 0 → 90° changes the image by 3.8 %, 360° = 0° to 1e-9). Backported to the `v2x` snapshot (`tools/refactor/extract_versions.sh`); v06b–v09 were not affected. Side effect: GPU renders with `--phi ≠ 0` made since v2.7 (time-lapse, some assets) ignored the azimuth; fixed.
 2. **The wormhole showed only one sky.** Cause: the 2nd sky was only loaded by `--sky2` on the command line; the UI never called `load_sky2`. The UI (and `--ui-scenarios`) now load `assets/sky/wise/wise_8k.exr` and show a warning in the panel if it is missing; `--no-sky2` forces the 1st sky on both sides. The CLI keeps the old default so existing renders do not change.
 3. **UI in English.** Panel, scenarios, badges, HUD, window title and `--help` (and the test-output words "FAILED"/"limit"). The check is automated (`v3_1_ui_english`).
 
 ## Not seen by me
-I never saw the panel on screen (the session has no display); it compiled, started and rendered the scenarios. André's visual check is a task in `tasks.md`.
+I never saw the panel on screen (the session has no display); it compiled, started and rendered the scenarios. The author's visual check was still to be done at the time.
 
 ## To do
 Apply the `Metric`/`DiskModel`/`Observer` refactor underneath (today the scenarios are sets of flags); configurable 2nd sky in the panel; save an image from the panel; show the status in the bitmap HUD too.

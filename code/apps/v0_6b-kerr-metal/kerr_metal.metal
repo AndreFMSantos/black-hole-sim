@@ -297,6 +297,133 @@ inline float step_factor_f(float err) {
   return fmin(5.0f, fmax(0.2f, 0.9f * pow(err, -0.2f)));
 }
 
+// ------------------------------------------------------------------ O1: analytic escape tail (port of v4_0 kerr_cuda.cuh, notes/physics/30)
+// An outgoing E = 1 ray has no radial turning point left, so Mino time and the radial part of phi from r_t to infinity are
+// 8-point Gauss-Legendre integrals in u = 1/r; mu and the angular phi then advance by that Mino time with the angular equations alone.
+// Nodes/weights as (hi, lo) float pairs so the df64 path keeps ~14 digits.
+constant float kGlXh[4] = {1.834346354e-01f, 5.255324244e-01f, 7.966665030e-01f, 9.602898359e-01f};
+constant float kGlXl[4] = {7.094877574e-09f, -1.453359211e-08f, -2.553894873e-08f, 2.056766490e-08f};
+constant float kGlWh[4] = {3.626837730e-01f, 3.137066364e-01f, 2.223810405e-01f, 1.012285352e-01f};
+constant float kGlWl[4] = {1.033759034e-08f, 9.449053984e-09f, -6.000536512e-09f, 1.115052828e-09f};
+template <typename T> inline T t_c(float hi, float lo);
+template <> inline float t_c<float>(float hi, float lo) { return hi + lo; }
+template <> inline df64 t_c<df64>(float hi, float lo) { return df64{hi, lo}; }
+
+template <typename F>
+inline void tail_deriv(thread const F* s, thread F* d, thread const Cn<F>& c) {
+  d[0] = s[1];
+  d[1] = t_mul(t_from<F>(0.5f), dMf(s[0], c));
+  d[2] = t_neg(t_div(c.L, t_fmax(t_from<F>(1e-14f), s[3])));
+  d[3] = t_mul(t_from<F>(-2.0f), t_mul(s[0], s[1]));
+}
+
+template <typename S, typename F>
+inline void escape_tail(thread const Cn<S>& cS, thread const Cn<F>& c, thread S* y, float atol, float rtol, float atol_phi) {
+  const S one = t_from<S>(1.0f), two = t_from<S>(2.0f), c05 = t_from<S>(0.5f);
+  const S ut = t_div(one, y[0]);
+  S Tm = t_from<S>(0.0f), Phr = t_from<S>(0.0f);
+  for (int k = 0; k < 8; ++k) {
+    const int i = k < 4 ? k : k - 4;
+    S x = t_c<S>(kGlXh[i], kGlXl[i]);
+    if (k < 4) x = t_neg(x);
+    const S w = t_c<S>(kGlWh[i], kGlWl[i]);
+    const S u = t_mul(t_mul(c05, ut), t_add(x, one)), u2 = t_mul(u, u);
+    const S A = t_add(one, t_mul(t_sub(cS.a2, cS.aL), u2));
+    const S D = t_add(t_sub(one, t_mul(two, u)), t_mul(cS.a2, u2));
+    const S P = t_sub(t_mul(A, A), t_mul(t_mul(cS.K, u2), D));
+    const S inv = t_div(one, t_sqrt(t_fmax(P, t_from<S>(1e-30f))));
+    Tm = t_add(Tm, t_mul(w, inv));
+    const S num = t_mul(t_mul(cS.a, u), t_sub(two, t_mul(cS.aL, u)));
+    Phr = t_add(Phr, t_mul(w, t_mul(t_div(num, D), inv)));
+  }
+  const S hu = t_mul(c05, ut);
+  Tm = t_mul(Tm, hu);
+  Phr = t_mul(Phr, hu);
+  y[4] = t_sub(y[4], Phr);
+
+  // angular part over the Mino time Tm: z = (mu, dmu/dtau, phi, sigma); DP45, same tolerances and pole cap as the main loop
+  S z[4] = {y[2], y[3], y[4], y[5]};
+  S tau = t_from<S>(0.0f), h = Tm;
+  for (int it = 0; it < 4000; ++it) {
+    if (to_f(z[3]) < 0.2f) {
+      F zf0 = t_from<F>(to_f(z[0])), zf3 = t_from<F>(to_f(z[3]));
+      float curv = fabs(to_f(t_add(t_mul(t_from<F>(2.0f), Mf(zf0, zf3, c)), t_mul(zf0, dMf(zf0, c)))));
+      float hlim = 0.5f * sqrt(fmax(to_f(z[3]), 1e-30f) / fmax(curv, 1e-12f));
+      if (hlim < to_f(h)) h = t_from<S>(hlim);
+    }
+    const S rem = t_sub(Tm, tau);
+    const bool last = to_f(h) >= to_f(rem);
+    if (last) h = rem;
+    const F hf = t_from<F>(to_f(h));
+    S t[4], zn[4];
+    F tf[4], k1[4], k2[4], k3[4], k4[4], k5[4], k6[4], k7[4];
+    for (int i = 0; i < 4; ++i) tf[i] = t_from<F>(to_f(z[i]));
+    tail_deriv(tf, k1, c);
+    auto stage = [&](int i, F sum) {
+      t[i] = t_add(z[i], t_from<S>(to_f(t_mul(hf, sum))));
+      tf[i] = t_from<F>(to_f(t[i]));
+    };
+    for (int i = 0; i < 4; ++i) stage(i, t_mul(t_from<F>(1.0f / 5.0f), k1[i]));
+    tail_deriv(tf, k2, c);
+    for (int i = 0; i < 4; ++i) stage(i, t_add(t_mul(t_from<F>(3.0f / 40.0f), k1[i]), t_mul(t_from<F>(9.0f / 40.0f), k2[i])));
+    tail_deriv(tf, k3, c);
+    for (int i = 0; i < 4; ++i) {
+      F q = t_add(t_mul(t_from<F>(44.0f / 45.0f), k1[i]), t_mul(t_from<F>(-56.0f / 15.0f), k2[i]));
+      stage(i, t_add(q, t_mul(t_from<F>(32.0f / 9.0f), k3[i])));
+    }
+    tail_deriv(tf, k4, c);
+    for (int i = 0; i < 4; ++i) {
+      F q = t_add(t_mul(t_from<F>(19372.0f / 6561.0f), k1[i]), t_mul(t_from<F>(-25360.0f / 2187.0f), k2[i]));
+      q = t_add(q, t_mul(t_from<F>(64448.0f / 6561.0f), k3[i]));
+      stage(i, t_add(q, t_mul(t_from<F>(-212.0f / 729.0f), k4[i])));
+    }
+    tail_deriv(tf, k5, c);
+    for (int i = 0; i < 4; ++i) {
+      F q = t_add(t_mul(t_from<F>(9017.0f / 3168.0f), k1[i]), t_mul(t_from<F>(-355.0f / 33.0f), k2[i]));
+      q = t_add(q, t_mul(t_from<F>(46732.0f / 5247.0f), k3[i]));
+      q = t_add(q, t_mul(t_from<F>(49.0f / 176.0f), k4[i]));
+      stage(i, t_add(q, t_mul(t_from<F>(-5103.0f / 18656.0f), k5[i])));
+    }
+    tail_deriv(tf, k6, c);
+    for (int i = 0; i < 4; ++i) {
+      F q = t_add(t_mul(t_from<F>(35.0f / 384.0f), k1[i]), t_mul(t_from<F>(500.0f / 1113.0f), k3[i]));
+      q = t_add(q, t_mul(t_from<F>(125.0f / 192.0f), k4[i]));
+      q = t_add(q, t_mul(t_from<F>(-2187.0f / 6784.0f), k5[i]));
+      q = t_add(q, t_mul(t_from<F>(11.0f / 84.0f), k6[i]));
+      zn[i] = t_add(z[i], t_from<S>(to_f(t_mul(hf, q))));
+      tf[i] = t_from<F>(to_f(zn[i]));
+    }
+    tail_deriv(tf, k7, c);
+    float err = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+      F e = t_mul(t_from<F>(71.0f / 57600.0f), k1[i]);
+      e = t_add(e, t_mul(t_from<F>(-71.0f / 16695.0f), k3[i]));
+      e = t_add(e, t_mul(t_from<F>(71.0f / 1920.0f), k4[i]));
+      e = t_add(e, t_mul(t_from<F>(-17253.0f / 339200.0f), k5[i]));
+      e = t_add(e, t_mul(t_from<F>(22.0f / 525.0f), k6[i]));
+      e = t_add(e, t_mul(t_from<F>(-1.0f / 40.0f), k7[i]));
+      const float ef = fabs(to_f(t_mul(hf, e)));
+      const float ym = fmax(fabs(to_f(z[i])), fabs(to_f(zn[i])));
+      const float wgt = (i == 3) ? (1e-30f + 0.05f * ym) : ((i == 2 ? atol_phi : atol) + rtol * ym);
+      err = fmax(err, ef / wgt);
+    }
+    if (!(err <= 1.0f)) {  // also rejects NaN
+      const float f = isfinite(err) ? fmax(0.2f, 0.9f * pow(err, -0.2f)) : 0.2f;
+      h = t_mul(h, t_from<S>(f));
+      continue;
+    }
+    tau = t_add(tau, h);
+    // same reprojection as the main loop: mu/sigma consistency and dmu/dtau onto M(mu)
+    if (to_f(zn[3]) < 0.5f) zn[0] = t_copysign(t_sqrt(t_fmax(t_sub(one, zn[3]), t_from<S>(0.0f))), zn[0]);
+    else zn[3] = t_sub(one, t_mul(zn[0], zn[0]));
+    zn[1] = t_copysign(t_sqrt(t_fmax(Mf(zn[0], zn[3], cS), t_from<S>(0.0f))), zn[1]);
+    for (int i = 0; i < 4; ++i) z[i] = zn[i];
+    if (last) break;
+    h = t_mul(h, t_from<S>(step_factor_f(err)));
+  }
+  y[2] = z[0]; y[3] = z[1]; y[4] = z[2]; y[5] = z[3];
+}
+
 // ------------------------------------------------------------------ Common helpers (LUT, noise, Lorentz, camera)
 inline float3 lut_lookup(device const float* d, float T) {
   if (T <= kT0) return float3(0.0f);
@@ -774,6 +901,13 @@ inline void trace_kerr(constant MetalKP& p, df64 nr_d, df64 nth_d, df64 nph_d,
   float a_f = to_f(a_d), r0_f = to_f(r0_d);
   float r_plus = 1.0f + sqrt(fmax(0.0f, 1.0f - a_f * a_f));
   S r_cap = t_from<S>(r_plus + 1e-3f), rfar = t_from<S>(p.r_far);
+  const bool legacy = p.legacy != 0;
+  // Directions that cannot be traced back to infinity with E = 1: E_loc < 0 (camera in the ergoregion looking against the frame dragging) or E_loc -> inf
+  // at the boundary of that set, where R = A^2 - Delta K cancels catastrophically and the step control never converges (v2.7 / v4.0 fix).
+  if (!legacy && !(to_f(in.E_loc) > 0.0f && to_f(in.E_loc) < (sizeof(F) == 4 ? 1e3f : 1e6f))) { out.fate = 1; return; }
+  const bool tail_on = !legacy && !Vol::kActive && p.r_tail > 0.0f;
+  const S rtail_s = t_from<S>(fmax(p.r_tail, 10.0f * disk_rout));
+  int nan_rej = 0;
   df64 del0 = delta_df(r0_d, a_d);
   S y[6] = {
     t_from_df<S>(r0_d),
@@ -805,7 +939,11 @@ inline void trace_kerr(constant MetalKP& p, df64 nr_d, df64 nth_d, df64 nph_d,
     F k1[6], k7[6];
     F err = dp45_step<S, F>(c, y, h, yn, k1, k7, at, rt, atp);
     float err_f = to_f(err);
-    if (err_f > 1.0f) { h = t_mul(h, t_from<S>(step_factor_f(err_f))); continue; }
+    if (!(err_f <= 1.0f)) {  // v2.7: a NaN/inf error is rejected (NaN > 1 is false); if it persists the ray ends absorbed
+      if (!legacy && !isfinite(err_f) && ++nan_rej > 40) { out.fate = 1; return; }
+      h = t_mul(h, t_from<S>(isfinite(err_f) || legacy ? step_factor_f(err_f) : 0.2f));
+      continue;
+    }
     ++out.steps;
     S yn1 = yn[1], yn3 = yn[3];
     if (to_f(yn[5]) < 0.5f) {
@@ -813,8 +951,17 @@ inline void trace_kerr(constant MetalKP& p, df64 nr_d, df64 nth_d, df64 nph_d,
     } else {
       yn[5] = t_sub(t_from<S>(1.0f), t_mul(yn[2], yn[2]));
     }
-    yn[1] = t_copysign(t_sqrt(t_fmax(Rf(yn[0], cS), t_from<S>(0.0f))), yn1);
-    yn[3] = t_copysign(t_sqrt(t_fmax(Mf(yn[2], yn[5], cS), t_from<S>(0.0f))), yn3);
+    if (legacy) {
+      yn[1] = t_copysign(t_sqrt(t_fmax(Rf(yn[0], cS), t_from<S>(0.0f))), yn1);
+      yn[3] = t_copysign(t_sqrt(t_fmax(Mf(yn[2], yn[5], cS), t_from<S>(0.0f))), yn3);
+    } else {
+      // Velocity reprojection only where it is well conditioned (v4.1, notes/physics/33 section 4): near a turning point sqrt(R) turns a position error into a
+      // velocity error ~sqrt(R' dr) and a jump in Mino time. k7 = f(y_n), so R' = 2 k7[1], M' = 2 k7[3] cost nothing. Poles (sigma < 0.1): always project.
+      const float tolr = to_f(at) + to_f(rt) * fabs(to_f(yn[0])), tolm = to_f(at) + to_f(rt) * fabs(to_f(yn[2]));
+      const float v1 = to_f(yn1), v3 = to_f(yn3);
+      if (v1 * v1 >= 200.0f * fabs(to_f(k7[1])) * tolr) yn[1] = t_copysign(t_sqrt(t_fmax(Rf(yn[0], cS), t_from<S>(0.0f))), yn1);
+      if (v3 * v3 >= 200.0f * fabs(to_f(k7[3])) * tolm || to_f(yn[5]) < 0.1f) yn[3] = t_copysign(t_sqrt(t_fmax(Mf(yn[2], yn[5], cS), t_from<S>(0.0f))), yn3);
+    }
 
     if (!Vol::kActive && disk_on && !out.disk_hit && ((to_f(y[2]) > 0.0f) != (to_f(yn[2]) > 0.0f))) {
       S lo = t_from<S>(0.0f), hi = t_from<S>(1.0f);
@@ -883,8 +1030,16 @@ inline void trace_kerr(constant MetalKP& p, df64 nr_d, df64 nth_d, df64 nph_d,
       }
     }
 
+    const S r_prev = y[0];
     for (int i = 0; i < 6; ++i) y[i] = yn[i];
     if (t_lt(y[0], r_cap)) { out.fate = 1; return; }
+    if (tail_on && t_gt(y[0], rtail_s) && to_f(y[1]) > 0.0f) {  // O1
+      escape_tail<S, F>(cS, c, y, to_f(at), to_f(rt), to_f(atp));
+      out.fate = 0;
+      out.mu_end = fmin(1.0f, fmax(-1.0f, to_f(y[2])));
+      out.phi_end = to_f(y[4]);
+      return;
+    }
     if (t_gt(y[0], rfar) && to_f(y[1]) > 0.0f) {
       out.fate = 0;
       out.mu_end = fmin(1.0f, fmax(-1.0f, to_f(y[2])));
@@ -892,6 +1047,9 @@ inline void trace_kerr(constant MetalKP& p, df64 nr_d, df64 nth_d, df64 nph_d,
       return;
     }
     h = t_mul(h, t_from<S>(step_factor_f(err_f)));
+    // O2 (notes/physics/32): on the way out r(tau) runs into a pole at finite Mino time, the step that meets the tolerance shrinks like 1/r; keep h r instead of h.
+    // Loose tolerances only (float: rejections 34 % -> 3 %); at tight ones the plain controller keeps up.
+    if (!legacy && to_f(y[1]) > 0.0f && to_f(rt) >= 1e-6f) h = t_mul(h, t_from<S>(fmin(1.0f, to_f(r_prev) / to_f(y[0]))));
   }
   out.fate = 2;
 }

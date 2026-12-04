@@ -1,3 +1,4 @@
+#include <limits>
 #include <doctest/doctest.h>
 
 #include <bhs/kerr_analytic.hpp>
@@ -297,6 +298,11 @@ Full rk4_full(long double a, long double lam, long double eta, Full y, long doub
 }  // namespace
 
 TEST_CASE("kerr_analytic: disk crossings (radius and azimuth) against RK4 in long double, up to the 3rd crossing") {
+  // The reference is only independent when long double is wider than double (x86-64: 64-bit mantissa). On arm64 (Apple Silicon) long double IS double:
+  // the 1.2M-step RK4 then carries ~1e-7 of its own roundoff (measured worst: r 3.2e-7, phi 1.1e-7), so only a coarse bound is meaningful there.
+  constexpr bool extended = std::numeric_limits<long double>::digits > 53;
+  const double tol_r = extended ? 2e-9 : 1e-6, tol_phi = extended ? 1e-8 : 1e-6;
+  if (!extended) MESSAGE("long double == double on this platform: the RK4 reference is checked at 1e-6, the tight 2e-9 bound runs on x86-64");
   int hits = 0, turned = 0, multi = 0;
   double worst_r = 0, worst_phi = 0;
   for (double a : {0.0, 0.9, 0.998}) {
@@ -326,11 +332,11 @@ TEST_CASE("kerr_analytic: disk crossings (radius and azimuth) against RK4 in lon
             const double er = std::fabs(got.t.disk_r - (double)ref.r) / got.t.disk_r;
             worst_r = std::max(worst_r, er);
             INFO("a = " << a << " theta_o = " << th << " delta = " << delta << " psi = " << psi << " skip = " << skip << " L = " << lam << ": oracle r = " << got.t.disk_r << ", RK4 r = " << (double)ref.r);
-            CHECK(er < 2e-9);  // the RK4 reference itself is converged to ~4e-10 at 1.2M steps (error x 1/16 per doubling)
+            CHECK(er < tol_r);  // the RK4 reference itself is converged to ~4e-10 at 1.2M steps (error x 1/16 per doubling), in extended precision
             if (std::fabs(lam) > 0.05) {
               const double ep = std::fabs(wrap(got.t.disk_phi - (double)ref.ph));
               worst_phi = std::max(worst_phi, ep);
-              CHECK(ep < 1e-8);
+              CHECK(ep < tol_phi);
             }
           }
         }
@@ -399,7 +405,7 @@ TEST_CASE("kerr::trace meridional rays: accurate at atol >= 1e-10, flagged preci
         const double nr = std::cos(dl), nth = std::sin(dl) * std::sqrt(1.0 - cp * cp), nph = std::sin(dl) * cp;
         const an::Result g = an::trace(a, r0, th0, nr, nth, nph, d, {});
         if (!g.supported || !g.t.disk_hit) continue;
-        kerr::Options o; o.atol = 1e-10; o.rtol = 1e-11; o.r_far = 1e12; o.max_steps = 20000000;
+        kerr::Options o; o.atol = 1e-10; o.rtol = 1e-11; o.r_far = 1e12; o.max_steps = 20000000; o.polar_chi = false;  // the mu-only integration (S1b off)
         const kerr::Trace t = kerr::trace(a, r0, th0, nr, nth, nph, d, o);
         INFO("a = " << a << " delta = " << dl << " cp = " << cp << " min_sigma = " << t.min_sigma);
         REQUIRE(t.disk_hit);
@@ -412,4 +418,32 @@ TEST_CASE("kerr::trace meridional rays: accurate at atol >= 1e-10, flagged preci
   }
   CHECK(n >= 10);
   CHECK(flagged >= 3);  // the test does exercise the near-pole regime
+}
+
+// S1b: with chi = 1 - |mu| near the poles (the default) the same meridional rays are accurate at atol 1e-12 and 1e-14, in about 1e3 steps (mu-only: no hit after 2e6 steps, or 1e-5).
+TEST_CASE("kerr::trace meridional rays with chi = 1 - |mu| near the poles: accurate at atol 1e-12 and 1e-14, never precision_limited") {
+  int n = 0, deep = 0;
+  for (double a : {0.5, 0.9, 0.998}) {
+    const double r0 = 40.0, th0 = 60.0 * M_PI / 180.0;
+    kerr::Disk d; d.r_in = kerr::isco(a); d.r_out = 20.0;
+    for (double dl : {0.14, 0.3}) {
+      for (double cp : {1e-5, 1e-4, 1e-3}) {
+        const double nr = std::cos(dl), nth = std::sin(dl) * std::sqrt(1.0 - cp * cp), nph = std::sin(dl) * cp;
+        const an::Result g = an::trace(a, r0, th0, nr, nth, nph, d, {});
+        if (!g.supported || !g.t.disk_hit) continue;
+        for (double at : {1e-12, 1e-14}) {
+          kerr::Options o; o.atol = at; o.rtol = 0.1 * at; o.r_far = 1e12; o.max_steps = 20000;  // the mu-only integrator needs 2e6 steps here
+          const kerr::Trace t = kerr::trace(a, r0, th0, nr, nth, nph, d, o);
+          INFO("a = " << a << " delta = " << dl << " cp = " << cp << " atol = " << at << " min_sigma = " << t.min_sigma);
+          REQUIRE(t.disk_hit);
+          CHECK(std::fabs(t.disk_r - g.t.disk_r) / g.t.disk_r < 1e-9);  // measured worst 5e-11
+          CHECK(!t.precision_limited(at));
+          if (t.min_sigma < 1e-6) ++deep;
+          ++n;
+        }
+      }
+    }
+  }
+  CHECK(n >= 20);
+  CHECK(deep >= 6);  // the near-pole regime is exercised
 }

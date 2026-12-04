@@ -1,6 +1,6 @@
 # v3.0 — realistic views: feasibility and epistemic status (reframed on 2026-11-15)
 
-> **Reframing (André, 2026-11-15):** the telescope was just a way of speaking; the question is whether **a human will ever be able to see a black hole with the naked eye**, at the eye's resolution. And the background warning: everything the app shows is a **physics-based simulation**; there is a lot of unknown physics and we have no way to confirm the real appearance. So point 2 stopped being a feature (`--view`) and became (a) this feasibility study and (b) an **epistemic-status label** per scenario, for the UI.
+> **Reframing (the author, 2026-11-15):** the telescope was just a way of speaking; the question is whether **a human will ever be able to see a black hole with the naked eye**, at the eye's resolution. And the background warning: everything the app shows is a **physics-based simulation**; there is a lot of unknown physics and we have no way to confirm the real appearance. So point 2 stopped being a feature (`--view`) and became (a) this feasibility study and (b) an **epistemic-status label** per scenario, for the UI.
 
 ## Can a human see a black hole? (`tools/exp/eye_feasibility.py`)
 Schwarzschild shadow: diameter 2√27 GM/c² = 10.39 r_g (Kerr differs by a few %). Eye: ~1 arcmin (foveal acuity 20/20); diffraction limit at 550 nm with a 5 mm pupil ≈ 28 arcsec. Masses and distances [memory].
@@ -22,7 +22,7 @@ Schwarzschild shadow: diameter 2√27 GM/c² = 10.39 r_g (Kerr differs by a few 
 | **Unknown** | interior, singularity, quantum gravity | — |
 
 ## Brightness orders of magnitude (thin disk, `tools/exp/eye_scenarios.py`; not GR photometry)
-André's request (2026-11-12): besides the "Interstellar" version, show what would be seen with the naked eye or with telescopes. This note is the **design and the orders of magnitude**; there is no `--view` yet. Script: `code/tools/exp/eye_scenarios.py` (face-on Shakura–Sunyaev thin disk, without relativistic effects; ȳ of Wyman, Sloan & Shirley 2013 [memory]; *not* GR photometry).
+The author's request (2026-11-12): besides the "Interstellar" version, show what would be seen with the naked eye or with telescopes. This note is the **design and the orders of magnitude**; there is no `--view` yet. Script: `code/tools/exp/eye_scenarios.py` (face-on Shakura–Sunyaev thin disk, without relativistic effects; ȳ of Wyman, Sloan & Shirley 2013 [memory]; *not* GR photometry).
 
 ## Orders of magnitude (computed)
 | scenario | T_max | visible illuminance | disk luminance | apparent size |

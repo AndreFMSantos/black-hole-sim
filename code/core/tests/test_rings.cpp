@@ -33,7 +33,7 @@ TEST_CASE("rings: successive photon rings shrink by exp(-pi) (Lyapunov exponent 
   double prev = rings::ring_boundary(1e5, 2) - bc;
   for (int k = 3; k <= 5; ++k) {
     const double cur = rings::ring_boundary(1e5, k) - bc;
-    CHECK(cur / prev == doctest::Approx(std::exp(-M_PI)).epsilon(0.02));
+    CHECK(cur / prev == doctest::Approx(std::exp(-M_PI)).epsilon(0.02).scale(0));
     prev = cur;
   }
 }

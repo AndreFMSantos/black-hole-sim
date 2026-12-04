@@ -4,7 +4,7 @@ The "own GRMHD" scenarios (a MAD flow around a black hole with a = 0.9375, used 
 
 ## Credit
 
-- **AthenaK**: J. M. Stone et al. 2024, *AthenaK: A Performance-Portable Version of the Athena++ AMR Framework*, [arXiv:2409.10384](https://arxiv.org/abs/2409.10384). Code: <https://github.com/IAS-Astrophysics/athenak>, BSD 3-Clause licence. If you use the simulation or the snapshots, cite the AthenaK paper.
+- **AthenaK**: J. M. Stone et al. 2024, *AthenaK: A Performance-Portable Version of the Athena++ AMR Framework*, [arXiv:2409.16053](https://arxiv.org/abs/2409.16053). Code: <https://github.com/IAS-Astrophysics/athenak>, BSD 3-Clause licence. If you use the simulation or the snapshots, cite the AthenaK paper.
 - The input is AthenaK's own `inputs/grmhd/gr_fm_torus_mad_8_4.athinput` (a Fishbone & Moncrief 1976 torus with a MAD field, the setup of the EHT code comparison, Porth et al. 2019, ApJS 243, 26) with two additions: `pgen_name = gr_torus` and a restart file every 500 M.
 - The snapshot reader (`code/tools/convert_athenak.py`) imports AthenaK's `vis/python/bin_convert.py` from your AthenaK clone; it is not copied here.
 

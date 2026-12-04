@@ -21,7 +21,7 @@ Convention: **[read]** = the content was read/verified in this work session (pag
 |---|---|---|
 | **Dexter 2016, MNRAS 462, 115**, [arXiv:1602.03184](https://arxiv.org/abs/1602.03184), Appendix A (grtrans) | **thermal** synchrotron emissivity: `j_I = n e² ν /(2√3 c Θ_e²) · I_I(x)`, `x = ν/ν_c`, `ν_c = (3/2) ν_B sinθ_B Θ_e²`, `ν_B = eB/(2π m c)` (eq. A12); fit `I_I(x) = 2.5651 (1 + 1.92 x^{-1/3} + 0.9977 x^{-2/3}) exp(−1.8899 x^{1/3})` (eq. A18). Stated accuracy: ~1 % against the integral, ~20 % against the full emissivities (symphony) for `Θ_e > 3` and `ν/ν_c > 1`. Absorption by Kirchhoff, `α = j/B_ν(T_e)`. The `K₂` normalisation does not appear (ultra-relativistic limit) | [read] (PDF + pdftotext, subagent) |
 | **Mahadevan, Narayan & Yi 1996** | isotropic form with `K₂` and `M(x_M)`; the subagent read Sect. 4.1 (eqs. 16–18: constant `4.43e-30`, `M(x_M) = 4.0505/x_M^{1/6}(1 + 0.40/x_M^{1/4} + 0.5316/x_M^{1/2}) exp(−1.8899 x_M^{1/3})`) in a paper that is **not** the original MNY96 (it is astro-ph/9609107, Mahadevan 1997 type); **do not mix with Dexter** | [read] partial, secondary source |
-| **Leung, Gammie & Noble 2011, ApJ 737, 21** (magnetobremsstrahlung emissivity/absorptivity), DOI 10.1088/0004-637X/737/1/21 | the j_ν fit with K₂(1/Θ_e) (eq. 72, section 7), `--emission leung`. PDF supplied by André and read (text of the PDF; figures 9–11 only from the captions) | [read] |
+| **Leung, Gammie & Noble 2011, ApJ 737, 21** (magnetobremsstrahlung emissivity/absorptivity), DOI 10.1088/0004-637X/737/1/21 | the j_ν fit with K₂(1/Θ_e) (eq. 72, section 7), `--emission leung`. PDF supplied by the author and read (text of the PDF; figures 9–11 only from the captions) | [read] |
 | **Shimura & Takahara 1995** | hardening factor: definition `F_ν = (1/f⁴) π B_ν(f T_eff)` (eq. 1) and f ≈ 1.8–2.0 near Eddington (v0.9a); **correction:** 1.5 was the old hypothesis; for ṁ < 1 % of Eddington no f fits. See `notes/physics/lit-verification.md` | [read] (pp. 1–6, scan) |
 | **Chandrasekhar 1960**, *Radiative Transfer* (Dover), Table XXIV, p. 248 (electron-scattering limb darkening `I(1)/I(0) = 1.26938/0.41441 = 3.0631` ⇒ `I ∝ 1 + 2.06 μ`; grey Eddington is `1 + 1.5 μ`) | v0.9a / `disk_emission.hpp` (`limb_chandrasekhar`, alias `limb_eddington`, and `limb_eddington_grey`) | [read] (Dover scan, Table XXIV p. 248, 2026-11-19) |
 | **Fishbone & Moncrief 1976, ApJ 207, 962** | equilibrium torus: Sec. II eq. (2.31) p. 966 defines `l ≡ u_φ u^t` (angular momentum per unit inertial mass, which diverges at the photon orbit, explaining eq. 3.8); our code uses constant `L/E = -u_φ/u_t` verified by independent hydrostatic equilibrium | [read] (ADS scan, pp. 963–968, 2026-11-19) |
@@ -32,12 +32,12 @@ Convention: **[read]** = the content was read/verified in this work session (pag
 | Tool | Notes | Status |
 |---|---|---|
 | **KHARMA** (GRMHD on GPU) | the search shows a paper running ipole on KHARMA snapshots; I did **not** verify licence, dependencies or requirements | [summary] ([arXiv:2302.02733](https://arxiv.org/abs/2302.02733) is about ipole on GPU) |
-| **AthenaK** (Kokkos, GRMHD and numerical relativity), [arXiv:2409.10384](https://arxiv.org/abs/2409.10384) | candidate public code to run our own simulation; licence not verified | [summary] |
+| **AthenaK** (Kokkos, GRMHD and numerical relativity), [arXiv:2409.16053](https://arxiv.org/abs/2409.16053) | candidate public code to run our own simulation; licence not verified | [summary] |
 | **ipole**, **grtrans** (polarised radiative transfer) | image comparison (not done yet: we do not have the data) | [summary]/[read] (grtrans via Dexter) |
 | **Ozaki schemes** (FP64 emulation on tensor cores), [arXiv:2511.13778](https://arxiv.org/abs/2511.13778) | only for matrix multiplication; **not** applicable to the geodesic integrator | [summary] |
 | **RT cores / OptiX for empty-space skipping**: Wald, Zellmann & Morrical 2021 (https://www.sci.utah.edu/~wald/Publications/2021/spaceskip/ss.pdf); Ganter & Manzke 2019 (https://ganterd.github.io/media/bvhdvr_authorcopy.pdf); reply on the NVIDIA forum ("small" gain for typical data) | argument of seed 18 and of the decision to use 3D textures + a min-max map instead of RT cores | [summary] |
-| **James, von Tunzelmann, Franklin & Thorne 2015, CQG 32, 065001** ([arXiv:1502.03808](https://arxiv.org/abs/1502.03808); Gargantua/DNGR) | Interstellar technique: thin disk at a uniform T of 4500 K, frequency shift omitted for artistic reasons, spin 0.6, ray bundles with geodesic deviation, flare by PSF | [read] (by a subagent, arXiv text) |
-| **James et al. 2015, *Visualizing Interstellar's Wormhole*, Am. J. Phys. 83, 486** ([arXiv:1502.03809](https://arxiv.org/abs/1502.03809)) | metric `r(l)`, film parameters (ρ, a, M, W), geodesics (appendix), camera and two skies; **the wormhole is not in 1502.03808** | [read] (by a subagent, eq. 1–7 and appendix) |
+| **James, von Tunzelmann, Franklin & Thorne 2015, CQG 32, 065001** ([arXiv:1502.03808](https://arxiv.org/abs/1502.03808); Gargantua/DNGR) | Interstellar technique: thin disk at a uniform T of 4500 K, frequency shift omitted for artistic reasons, spin 0.6, ray bundles with geodesic deviation, flare by PSF | [read] (by a subagent, arXiv text); **full read by me 2026-11-22**: [james-2015-dngr-cqg](literature/james-2015-dngr-cqg.md) |
+| **James et al. 2015, *Visualizing Interstellar's Wormhole*, Am. J. Phys. 83, 486** ([arXiv:1502.03809](https://arxiv.org/abs/1502.03809)) | metric `r(l)`, film parameters (ρ, a, M, W), geodesics (appendix), camera and two skies; **the wormhole is not in 1502.03808** | [read] (by a subagent, eq. 1–7 and appendix); **full read by me 2026-11-22**: [james-2015-interstellar-wormhole-ajp](literature/james-2015-interstellar-wormhole-ajp.md) |
 | Cunha & Herdeiro, [arXiv:1801.00860](https://arxiv.org/abs/1801.00860); Perlick & Tsupko, [arXiv:2105.07101](https://arxiv.org/abs/2105.07101); Hioki & Maeda, [arXiv:0904.3575](https://arxiv.org/abs/0904.3575); Perlick, Tsupko & Bisnovatyi-Kogan, [arXiv:1804.04898](https://arxiv.org/abs/1804.04898) (Schwarzschild-de Sitter, shadow) | reviews of shadows, naked Kerr, wormhole, SdS | [summary] (1804.04898 partly read by the subagent; the others only summaries) |
 | Müller 2004, *Visual appearance of a Morris-Thorne wormhole*, Am. J. Phys. 72, 1045; Müller 2008, PRD 77, 044043; Müller & Grave, [arXiv:0904.4184](https://arxiv.org/abs/0904.4184) (**correction 2026-11-15:** this ID is the *Catalogue of Spacetimes*, a catalogue of metrics, and not a paper about wormholes; Müller 2004 is not on arXiv) | visual appearance of the wormhole (images and videos at https://www.vis.uni-stuttgart.de/forschung/wissenschaftliche-visualisierung/relativistische-visualisierung/mtvis) | [summary] (only the page and summaries) |
 | Ferwerda et al. 1996 (SIGGRAPH); Kirk & O'Brien 2011 (ACM TOG 30(4):42); Reinhard et al. 2002 (SIGGRAPH); Fritz et al. 2011, [arXiv:1105.2822](https://arxiv.org/abs/1105.2822) (extinction towards the Galactic Centre) | human vision model in low light; Sgr A* invisible in the optical (A_V ≈ 30–44 mag) | [summary]/[memory] (only search results) |
@@ -46,7 +46,7 @@ Convention: **[read]** = the content was read/verified in this work session (pag
 | Source | Notes | Status |
 |---|---|---|
 | **KHARMA**, https://github.com/parthenon-hpc-lab/kharma (commit `3c8bd19`) | BSD-3; FP64 practically mandatory; problems `pars/tori_3d/mad.par`, `sane.par`; thesis at [arXiv:2408.01361](https://arxiv.org/pdf/2408.01361) (~35 Mzcps on an A100, 21 on a V100) | [read] (clone) / [summary] (speeds) |
-| **AthenaK**, https://github.com/IAS-Astrophysics/athenak (commit `c5a0d7f`) | BSD-3; `-DAthena_SINGLE_PRECISION=ON`; Kokkos 4.7.2 with `BLACKWELL120`; `inputs/grmhd/gr_fm_torus_mad_8_4.athinput`; Stone et al. [arXiv:2409.16053](https://arxiv.org/abs/2409.16053) (~120 Mzcps on an A100) and [arXiv:2409.10384](https://arxiv.org/pdf/2409.10384) (laptop RTX 3070 ~1e6 zcps, another problem) | [read] (clone) / [summary] (speeds; the PDF exceeded the fetch limit) |
+| **AthenaK**, https://github.com/IAS-Astrophysics/athenak (commit `c5a0d7f`) | BSD-3; `-DAthena_SINGLE_PRECISION=ON`; Kokkos 4.7.2 with `BLACKWELL120`; `inputs/grmhd/gr_fm_torus_mad_8_4.athinput`; Stone et al. [arXiv:2409.16053](https://arxiv.org/abs/2409.16053) (~120 Mzcps on an A100) and [arXiv:2409.16053](https://arxiv.org/pdf/2409.16053) (laptop RTX 3070 ~1e6 zcps, another problem) | [read] (clone) / [summary] (speeds; the PDF exceeded the fetch limit) |
 | **iharm3d**, https://github.com/AFD-Illinois/iharm3d | CPU/OpenMP code, predecessor of KHARMA; not examined | [summary] |
 
 ## Neural fields and volume compression (exploration v2.2f-a2)
@@ -61,7 +61,7 @@ Convention: **[read]** = the content was read/verified in this work session (pag
 ## Radio-mode calibration (v2.2b3)
 | Source | What for | Status |
 |---|---|---|
-| **Leung, Gammie & Noble 2011, ApJ 737, 21** (magnetobremsstrahlung emissivity/absorptivity) | the j_ν fit with K₂(1/Θ_e), `--emission leung`. The paper was **not read at first** (IOP/ADS blocked; not found on arXiv); the formula came from Pandya et al. 2016. (Read later from the PDF André supplied; see the row above.) | [summary] (paper at the time) / [read] (the formula, in Pandya) |
+| **Leung, Gammie & Noble 2011, ApJ 737, 21** (magnetobremsstrahlung emissivity/absorptivity) | the j_ν fit with K₂(1/Θ_e), `--emission leung`. The paper was **not read at first** (IOP/ADS blocked; not found on arXiv); the formula came from Pandya et al. 2016. (Read later from the PDF the author supplied; see the row above.) | [summary] (paper at the time) / [read] (the formula, in Pandya) |
 | **Pandya, Zhang, Chandra & Gammie 2016, arXiv:1602.08749**, §4.4 eq. 24–25 | quotes the fit: `j = n e² √2 π ν_s /(3 K₂(1/Θ_e) c) (X^{1/2} + 2^{11/12} X^{1/6})² exp(−X^{1/3})`, `ν_s = (2/9) ν_c Θ_e² sin θ`; Kirchhoff for α. The PDF prints `K₂(1/Θ²)`: **typo confirmed** against eq. 72 of the paper (`K₂(1/Θ_e)`) | [read] (PDF text) |
 | **Dexter 2016, MNRAS, arXiv:1602.03184**, appendix A | origin of `I_I(x)` (A18): corresponds to I(x_M) of Mahadevan, Narayan & Yi 1996, ultra-relativistic limit (K₂ → 2Θ²); ~1 % against the integral, ≲ 20 % against the full emissivities for Θ_e > 3 | [read] |
 | **EHT 2019 Paper V (arXiv:1906.11242)** | total M87* flux at 1.3 mm = 0.5 Jy; library with M = 6.2e9, D = 16.9 Mpc; R_high = 1…160 (eq. 7–8); 𝓜 fitted to 0.5 Jy | [read] (PDF text) |
@@ -135,3 +135,47 @@ Status: **EHT, Mościbrodzka 2016, Shimura & Takahara, Fishbone & Moncrief and P
 | Chan, Psaltis & Özel 2013, GRay, [arXiv:1303.5057](https://arxiv.org/abs/1303.5057); Pu et al. 2016, Odyssey, [arXiv:1601.02063](https://arxiv.org/abs/1601.02063) | GPU throughput reference (~1 ns per photon per step) | [summary] |
 | Hairer, Nørsett & Wanner (DOP853); Hairer & Wanner vol. II §IV.2 (PI step control, Gustafsson) | O2/O3 | [memory] |
 | **EHT M87 Paper VIII**, ApJL 910, L13 (2021), [arXiv:2105.01173](https://arxiv.org/abs/2105.01173); sensitivities of GRMHD images [arXiv:2604.11869](https://arxiv.org/abs/2604.11869); limb-brightened jet [arXiv:2501.14862](https://arxiv.org/abs/2501.14862) | E3 `σ_cut`: EHT V & VIII cut all emission where `σ > 1`, and VIII verified that `σ = 10` does not change derived metric distributions (p. 6) | [read] (EHT VIII PDF in `data/papers/eht/`, 2026-11-19) |
+
+## Downloaded 2026-11-22 (PDFs in `data/papers/`). **Update 2026-11-22: all of them have now been read; see the status table below and `notes/literature/README.md`.**
+| Paper | File | Note |
+|---|---|---|
+| James et al. 2015, CQG 32, 065001 (arXiv:1502.03808) | `design/james-2015-dngr-interstellar-cqg.pdf` | the earlier [read] entries came from a subagent's arXiv text, not a full read by me: re-check the claims the blog post attributes to it |
+| James et al. 2015, AJP 83, 486 (arXiv:1502.03809) | `design/james-2015-interstellar-wormhole-ajp.pdf` | earlier read was partial (eq. 1–7 and appendix) |
+| Luminet 1979, A&A 75, 228 | `classics/luminet-1979-image-of-a-spherical-black-hole.pdf` | scanned (no text layer) |
+| Johnson et al. 2020, Sci. Adv. (arXiv:1907.04329) | `refinement/johnson-2020-photon-ring-signatures.pdf` | |
+| Gralla, Lupsasca & Marrone 2020 (arXiv:2008.03879) | `refinement/gralla-lupsasca-marrone-2020-photon-ring-shape.pdf` | |
+| Stone et al. 2024, AthenaK (arXiv:2409.16053) | `grmhd/stone-2024-athenak.pdf` | also the source of the A100 speed to check in the cost note |
+| Porth et al. 2019, EHT GRMHD code comparison (arXiv:1904.04923) | `grmhd/porth-2019-ehtc-grmhd-code-comparison.pdf` | |
+| Liska et al. 2019, H-AMR (arXiv:1912.10192) | `grmhd/liska-2019-h-amr.pdf` | cited in the cost estimate of a richer disk; the (h/r)^-5 scaling is to be checked against the text |
+| Tchekhovskoy et al. 2011, MAD jets (arXiv:1108.0412) | `grmhd/tchekhovskoy-2011-mad-jets.pdf` | |
+| Narayan, Igumenshchev & Abramowicz 2003, PASJ (astro-ph/0305029) | `grmhd/narayan-2003-magnetically-arrested-disk.pdf` | the MAD paper proper |
+| Narayan et al. 2012, MNRAS (arXiv:1206.1213) | `grmhd/narayan-2012-sane-nonspinning-outflows.pdf` | SANE, non-spinning, outflows; I had listed it for MAD by mistake |
+| Phinney 1989, IAU Symp. 136, 543 | `tde/phinney-1989-manifestations-massive-bh-galactic-center.pdf` | scanned; a Galactic Center review, check that it contains the debris-energy argument before citing it for TDE streams |
+| Rees 1988 (Nature 333, 523), Morris & Thorne 1988 (AJP 56, 395), Ellis 1973 (J. Math. Phys. 14, 104) | not obtained | paywalled: ADS and the publishers returned 403 |
+
+## Reading status after the full pass (2026-11-22)
+Notes in `notes/literature/` (index: README). `[read]` below means read by me, page or text, with the limits stated in each note.
+
+| Paper | Status | Limits |
+|---|---|---|
+| James et al. 2015 CQG | [read] | figures from captions |
+| James et al. 2015 AJP | [read] | figures from captions |
+| Luminet 1979 | [read] (page images) | equations transcribed by eye |
+| Narayan et al. 2003 (MAD) | [read] | |
+| Tchekhovskoy et al. 2011 | [read] | figures from captions |
+| Narayan et al. 2012 | [read] | reference list skimmed |
+| Johnson et al. 2020 | [read] | sensitivity appendix C skimmed |
+| Gralla, Lupsasca & Marrone 2020 | [read] | |
+| Stone et al. 2024 (AthenaK) | [read] | acknowledgements and references not read |
+| Liska et al. (H-AMR) | [read] | |
+| Porth et al. 2019 | [read], appendices A–D **not read** | long figure stretches from captions |
+| Phinney 1989 | [read] (page images) | equations transcribed by eye |
+| Rees 1988, Morris & Thorne 1988, Ellis 1973 | not obtained (paywalled) | |
+
+## Disk texture animation (2026-11-26, notes/physics/47)
+| Source | Status | Limits |
+|---|---|---|
+| Lee & Gammie 2021, "Disks as Inhomogeneous, Anisotropic Gaussian Random Fields", ApJ 906, 39, doi:10.3847/1538-4357/abc8f3 (copy: par.nsf.gov/servlets/purl/10328693) | [read] model and application sections | rest skimmed or not read |
+| inoisy code, github.com/AFD-Illinois/inoisy | [summary] | not run |
+| Neyret 2003, "Advected Textures", SCA, doi:10.2312/SCA03/147-153 | [summary] | full text not obtained (automated access refused) |
+| Heitz & Neyret 2018, histogram-preserving blending, doi:10.1145/3233304 | [summary] | |

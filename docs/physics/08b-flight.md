@@ -47,5 +47,5 @@ Uses the physical core of [08a-pilot](08a-pilot.md) (`bhs::pilot::Pilot`: Kerr t
 ## Limitations
 Orientation **without Fermi-Walker transport**: the basis is fixed in the local ZAMO's `(e_r, e_θ, e_φ)`, so on an orbit the camera "rotates" with the radial direction; to hold a fixed direction you have to roll/look. The simulation **stops** at the horizon (Boyer-Lindquist coordinates stop working); passing through the rotation axis makes the azimuth φ jump by π (the Pilot does not regularise) and the ZAMO has `ϖ → 0` there. The sky only has aberration (no Doppler/colour). Thrust is impulsive per frame (constant proper acceleration only in the limit of short steps). No mouse inertia or look acceleration. With `--move-scale` the HUD gets enlarged.
 
-## To test by hand (André)
+## To test by hand (the author)
 Mouse, all keys (`F W A S D Space Shift Ctrl Q E + - , . Z H Backspace`), HUD in the window, the resolution change when moving/stopping (`--move-scale 0.5`), the feel of the `timescale` and the brake, `--start zamo|infall` and the horizon capture by real input. I only verified: the window opens in `--mode flight`, renders and the fps/title appear (with no input, free fall moves the camera every frame); the controls and capture logic on the host (selftest); the HUD and the clip by extracted images.

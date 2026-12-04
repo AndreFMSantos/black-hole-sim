@@ -42,6 +42,50 @@ struct WormholeMetric {  // the ray ends on a sky; the side where it ends (sign 
   }
 };
 
+// Surface pattern of the thin disk at one advection time. base = azimuth - 2.2 ln(r / r_in). tex_amp > 0: v2.4 filaments (fbm of tex_oct octaves, radial
+// frequency tex_fr >> azimuthal tex_fphi: stretched in azimuth), in [-1, 1]; otherwise the default two-octave value noise, in [0, 1]. seed moves along the
+// third noise coordinate: an independent copy of the pattern with the same statistics (0 = the static image).
+__device__ double thin_noise_d(const KP& p, double base, double lr, double r, double tem, double seed) {
+  const double psi = base - tem / (r * sqrt(r) + p.a);
+  if (p.tex_amp > 0.0) {
+    double s = 0.0, ws = 0.0, w = 1.0, f = 1.0;
+    for (int o = 0; o < p.tex_oct; ++o) {
+      s += w * (2.0 * vnoise(f * p.tex_fphi * cos(psi) + 17.3 * o, f * p.tex_fphi * sin(psi) + 5.7 * o, f * p.tex_fr * lr + 11.1 * o + seed) - 1.0);
+      ws += w; w *= 0.62; f *= 2.0;
+    }
+    return s / ws;
+  }
+  return 0.55 * vnoise(3 * cos(psi), 3 * sin(psi), 9 * lr + seed) + 0.45 * vnoise(9 * cos(psi), 9 * sin(psi), 28 * lr + seed);
+}
+__device__ float thin_noise_f(const KP& p, float base, float lr, float r, float tem, float seed) {
+  float sn, cs;
+  sincosf(base - tem / (r * sqrtf(r) + p.f.a), &sn, &cs);
+  if (p.tex_amp > 0.0) {
+    const float fphi = float(p.tex_fphi), fr = float(p.tex_fr);
+    float s = 0.f, ws = 0.f, w = 1.f, f = 1.f;
+    for (int o = 0; o < p.tex_oct; ++o) {
+      s += w * (2.f * vnoise_f(f * fphi * cs + 17.3f * o, f * fphi * sn + 5.7f * o, f * fr * lr + 11.1f * o + seed) - 1.f);
+      ws += w; w *= 0.62f; f *= 2.f;
+    }
+    return s / ws;
+  }
+  return 0.55f * vnoise_f(3.f * cs, 3.f * sn, 9.f * lr + seed) + 0.45f * vnoise_f(9.f * cs, 9.f * sn, 28.f * lr + seed);
+}
+// Brightness factor of the pattern (without exposure) at the disk time. The pattern turns with the Keplerian Omega(r) = 1/(r^1.5 + a); the bounded two-phase
+// advection (shear.hpp) keeps the differential rotation from winding it into rings. disk_time = 0 is the static image.
+__device__ double thin_pattern_d(const KP& p, double base, double lr, double r) {
+  const auto s = shear::phases(p.disk_time);
+  double n = thin_noise_d(p, base, lr, r, s.t1, shear::seed(s.k1, 1));
+  if (s.w1 < 1.0) n = shear::blend(s.w1, thin_noise_d(p, base, lr, r, s.t0, shear::seed(s.k0, 0)), n, p.tex_amp > 0.0 ? 0.0 : 0.5);
+  return p.tex_amp > 0.0 ? exp(p.tex_amp * n) : 0.55 + (1.15 - 0.55) * n;
+}
+__device__ float thin_pattern_f(const KP& p, float base, float lr, float r) {
+  const auto s = shear::phases(p.f.disk_time);
+  float n = thin_noise_f(p, base, lr, r, s.t1, float(shear::seed(s.k1, 1)));
+  if (s.w1 < 1.f) n = shear::blend(s.w1, thin_noise_f(p, base, lr, r, s.t0, float(shear::seed(s.k0, 0))), n, p.tex_amp > 0.0 ? 0.f : 0.5f);
+  return p.tex_amp > 0.0 ? expf(float(p.tex_amp) * n) : 0.55f + (1.15f - 0.55f) * n;
+}
+
 // thin disk: surface at the equatorial plane, soft / irregular edge (layers behind the fringe), Novikov-Thorne or Newtonian temperature, filaments, arms, rings, limb darkening
 template <int PREC>
 struct ThinDisk {
@@ -74,21 +118,7 @@ struct ThinDisk {
     const double T_obs = g * p.tpeak * Tprof;
     const double lr = log(r);
     const double sfac = (p.arm_amp > 0.0 || p.ring_amp > 0.0) ? double(disk_struct_f(p, float(r), float(tr.disk_phi + p.phi), float(p.disk_time))) : 1.0;
-    if (p.tex_amp > 0.0) {  // v2.4: filaments: fbm of tex_oct octaves, radial frequency tex_fr >> azimuthal tex_fphi (stretched in azimuth); phase sheared by Omega(r) t
-      const double psi = tr.disk_phi + p.phi - 2.2 * log(r / p.rin) - p.disk_time / (r * sqrt(r) + p.a);
-      double s = 0.0, ws = 0.0, w = 1.0, f = 1.0;
-      for (int o = 0; o < p.tex_oct; ++o) {
-        s += w * (2.0 * vnoise(f * p.tex_fphi * cos(psi) + 17.3 * o, f * p.tex_fphi * sin(psi) + 5.7 * o, f * p.tex_fr * lr + 11.1 * o) - 1.0);
-        ws += w; w *= 0.62; f *= 2.0;
-      }
-      k = p.exposure * exp(p.tex_amp * s / ws);
-    } else {
-      // the surface pattern turns with the Keplerian Omega(r) = 1/(r^1.5 + a) (differential rotation, as the filaments/turbulence do): without it a smooth axisymmetric disk
-      // shows no motion at all, so the disk-time animation only worked for turbulence / hot spot (a = 0 time term is exactly zero: disk_time = 0 reproduces the old image)
-      const double psi = tr.disk_phi + p.phi - 2.2 * log(r / p.rin) - p.disk_time / (r * sqrt(r) + p.a);
-      const double n = 0.55 * vnoise(3 * cos(psi), 3 * sin(psi), 9 * lr) + 0.45 * vnoise(9 * cos(psi), 9 * sin(psi), 28 * lr);
-      k = p.exposure * (0.55 + (1.15 - 0.55) * n);
-    }
+    k = p.exposure * thin_pattern_d(p, tr.disk_phi + p.phi - 2.2 * log(r / p.rin), lr, r);
     if (p.smooth_disk) k = p.exposure * 0.85;  // v4.0: no surface pattern (0.85 = mean of the pattern)
     k *= sfac;
     if (p.limb) k *= limb_eddington_d(emitter_mu_d(p.a, r, tr.L, tr.Q));
@@ -112,8 +142,30 @@ struct VolumeDisk {
     VolAccT<MODEL> vol(p, dop);
     trace_dispatch_vol<PREC>(p, nz.x, nz.y, nz.z, rout, atol, tr, vol);
     base = make_double3(vol.I.x, vol.I.y, vol.I.z); trans = vol.opaque() ? 0.0 : double(vol.trans); col = base;
-    if (MODEL >= 1) { base = MODEL == 4 || MODEL == 5 ? sph_rgb(p, vol.Irad, MODEL == 5) : radio_rgb(p, vol.Irad); col = base; trans = 0.0; }  // radio / spherical: false colour, no sky (like the EHT images)  // radio mode: false colour, no sky (like the EHT images)
+    if (MODEL >= 1 && !(MODEL == 2 && p.grmhd_optical)) { const double trans_keep = trans; base = MODEL == 4 || MODEL == 5 || MODEL == 6 ? sph_rgb(p, vol.Irad, MODEL == 5) : radio_rgb(p, vol.Irad); col = base; trans = MODEL == 6 ? trans_keep : 0.0; }  // debris / optical GRMHD: optically thin/translucent, the lensed sky shows through
+     // radio / spherical: false colour, no sky (like the EHT images)  // radio mode: false colour, no sky (like the EHT images)
     steps = tr.steps;
+  }
+};
+
+template <int PREC>
+struct PolReal { using type = float; };
+template <>
+struct PolReal<0> { using type = double; };
+template <>
+struct PolReal<3> { using type = double; };
+
+template <int PREC>
+struct VolumeDiskPol {
+  __device__ static void shade(const KP& p, const double3& nz, double dop, double rout, double atol, bk::Trace& tr, double3& base, double& trans, double3& col, int& steps, float4& stokes_out) {
+    using PolF = typename PolReal<PREC>::type;
+    pol::VolAccPol<PolF> vol(p, dop, nz);
+    trace_dispatch_vol<PREC>(p, nz.x, nz.y, nz.z, rout, atol, tr, vol);
+    base = radio_rgb(p, vol.Irad);
+    col = base;
+    trans = 0.0;
+    steps = tr.steps;
+    stokes_out = make_float4(float(vol.S_obs[0]), float(vol.S_obs[1]), float(vol.S_obs[2]), float(vol.S_obs[3]));
   }
 };
 

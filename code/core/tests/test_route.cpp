@@ -125,15 +125,15 @@ TEST_CASE("route: sample_time spreads the samples stratified inside the shutter 
     const double mid = (f + 0.5) / fps;
     double mean = 0;
     for (int k = 0; k < N; ++k) {
-      CHECK(route::sample_time(fps, f, k, N, 0.0) == doctest::Approx(mid).epsilon(1e-14));  // shutter 0: no blur
+      CHECK(route::sample_time(fps, f, k, N, 0.0) == doctest::Approx(mid).epsilon(1e-14).scale(0));  // shutter 0: no blur
       const double t = route::sample_time(fps, f, k, N, 0.5);
       CHECK(t >= mid - 0.25 / fps - 1e-12);
       CHECK(t <= mid + 0.25 / fps + 1e-12);
       mean += t / N;
     }
-    CHECK(mean == doctest::Approx(mid).epsilon(1e-12));
+    CHECK(mean == doctest::Approx(mid).epsilon(1e-12).scale(0));
     // one and only one time per stratum of width shutter/(N fps)
-    for (int k = 1; k < N; ++k) CHECK(route::sample_time(fps, f, k, N, 0.5) - route::sample_time(fps, f, k - 1, N, 0.5) == doctest::Approx(0.5 / (N * fps)).epsilon(1e-9));
+    for (int k = 1; k < N; ++k) CHECK(route::sample_time(fps, f, k, N, 0.5) - route::sample_time(fps, f, k - 1, N, 0.5) == doctest::Approx(0.5 / (N * fps)).epsilon(1e-9).scale(0));
   }
   // shutter 1 covers the whole frame [f/fps, (f+1)/fps]
   CHECK(route::sample_time(60, 10, 0, 8, 1.0) > 10.0 / 60);
@@ -151,7 +151,7 @@ TEST_CASE("route waypoints: hover in Schwarzschild requires the proper accelerat
   // last second: steady state
   double sum = 0; int n = 0;
   for (size_t i = tr.acc.size() * 3 / 4; i + 1 < tr.acc.size(); ++i) { sum += tr.acc[i]; ++n; }
-  CHECK(sum / n == doctest::Approx(expect).epsilon(2e-3));
+  CHECK(sum / n == doctest::Approx(expect).epsilon(2e-3).scale(0));
   CHECK(tr.err_max < 1e-3);                      // the ship stays at the target (M, proper length)
   const auto s = tr.at(8.0);
   CHECK(s.r == doctest::Approx(10.0).epsilon(1e-4));

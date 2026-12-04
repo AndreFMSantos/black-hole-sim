@@ -12,6 +12,8 @@
 #include <bhs/lut.hpp>
 #include <bhs/lamppost.hpp>
 #include <bhs/turbulence.hpp>
+#include <bhs/faraday_fits.hpp>
+#include <bhs/shear.hpp>
 #include <bhs/novikov_thorne_kn.hpp>
 #include <bhs/synchrotron.hpp>
 #include <bhs/torus.hpp>
@@ -25,6 +27,7 @@
 #include "denoise.hpp"
 #include "hud_font.hpp"
 #include "kerr_cuda.cuh"
+#include "optix_debris_rt.cuh"
 #include "render.hpp"
 
 namespace bhs::kcuda {
@@ -43,9 +46,9 @@ namespace {
 // O6c: float copies of the double parameters that the device code converts at run time (float(p.x), F(p.x)): a double -> float conversion runs on the FP64 pipe
 // (1/64 rate on GeForce) and the compiler cannot hoist it out of the sample loops. Filled at the end of make_kp with the same host conversion (round to nearest).
 struct PF {
-  float a, arm_amp, arm_cot, arm_om, beaming, c_alpha, c_mu, c_rout, c_th, c_w, c_wmu, disk_time, edge_soft, exposure, fl_boost, fl_t, fl_w, fnorm, g_b_unit, g_ce, g_dx1, g_hslope, g_ms, g_palpha, g_pnorm, g_pxt, g_rcap, g_rhigh, g_scut, g_startx1, g_step, g_tau, hv_amp, hv_scale, mcm, nt_rin, nt_rout, nu_obs, phi, r_hr, r_pn, r_pt, r_rout, r_xi, rin, ring_amp, ring_freq, ring_gap, rout, s_alpha, s_rin, s_rout, spot_amp, spot_om, spot_ph, spot_r, spot_size, t_ell, t_rmax, t_step, t_utin, th_e_max, the_min, ti_te, tpeak, turb_amp, turb_scale, v_flare, v_hr, v_tau, wh_M, wh_a, wh_lc, wh_lmax, wh_rho;
+  float a, arm_amp, arm_cot, arm_om, beaming, c_alpha, c_mu, c_rout, c_th, c_w, c_wmu, disk_filaments, disk_time, edge_soft, exposure, fl_boost, fl_t, fl_w, fnorm, g_b_unit, g_ce, g_dx1, g_hslope, g_ms, g_palpha, g_pnorm, g_pxt, g_rcap, g_rho_unit, g_rhigh, g_scut, g_startx1, g_step, g_tau, g_te_c, hv_amp, hv_scale, mcm, nt_rin, nt_rout, nu_obs, phi, r_hr, r_pn, r_pt, r_rout, r_xi, rin, ring_amp, ring_freq, ring_gap, rout, s_alpha, s_rin, s_rout, spot_amp, spot_om, spot_ph, spot_r, spot_size, t_ell, t_rmax, t_step, t_utin, th_e_max, the_min, ti_te, tpeak, turb_amp, turb_scale, v_flare, v_hr, v_tau, wh_M, wh_a, wh_lc, wh_lmax, wh_rho;
 };
-template <class T> __device__ __forceinline__ T pcv(double d, float f) { if constexpr (sizeof(T) == 4) return f; else return d; }  // the parameter in the precision of the path
+template <class T> __device__ __forceinline__ T pcv(double d, float f) { if constexpr (sizeof(T) == 4) return f; else return T(d); }  // the parameter in the precision of the path
 struct KP {
   PF f;
   const bk::ZamoC* zamo;  // O6: observer constants of the main kernel (null elsewhere: computed per ray)
@@ -59,19 +62,27 @@ struct KP {
   uint32_t seed;
   double nt_rin, nt_rout, bx, by, bz, clamp_lum, beaming;
   double turb_amp, turb_scale, disk_time, spot_r, spot_ph, spot_size, spot_amp, spot_om, fl_t, fl_w, fl_boost;  // v0.9c (spot_ph = phase at time disk_time, computed on the host; spot_amp = amp without flare)
-  double arm_amp, arm_cot, arm_om; int arm_m; double ring_amp, ring_freq, ring_gap, hv_amp, hv_scale;  // v2.6: spiral arms, rings with gaps, variable thickness
+  double arm_amp, arm_cot, arm_om; int arm_m; double ring_amp, ring_freq, ring_gap, hv_amp, hv_scale, disk_filaments;  // v2.6: spiral arms, rings with gaps, variable thickness, 3D filaments
   double q2, lam; double tex_amp, tex_fr, tex_fphi; int tex_oct;  // v2.4: filamentary texture of the thin disk
   int slow;  // v0.9c2: slow light
   int rcheck;  // v2.2f (test): check the null condition in KS
   cudaTextureObject_t g_theta_lut = 0;  // v2.2h: X2(X1, theta) LUT (linear filter) + 2 Newton steps instead of 40 iterations
   cudaTextureObject_t g_tex[3];  // v2.2f: (rho, theta_i, |b|, beta), u^mu KS, bhat^mu KS (hardware trilinear filter)
   cudaTextureObject_t g_tex2[3]; double g_tau, g_dtM, g_pat; int g_blend;  // v4.0: 2nd snapshot (t + dt) and the time fraction tau in [0,1]; g_blend = 0: static snapshot
-  int g_n1, g_n2, g_n3, el_model;
+  int g_n1, g_n2, g_n3, el_model, grmhd_optical;
   double g_startx1, g_dx1, g_hslope, g_ms, g_palpha, g_pxt, g_pnorm, g_rho_unit, g_b_unit, g_rhigh, g_ce, g_rcap, g_gam, g_scut, g_te_c;
   int model;  // v2.2b: 0 layer, 1 torus with synchrotron
   double t_ell, t_utin, t_hmax, t_gamma, t_rin, t_rmax, ne0, pbeta, ti_te, nu_obs, mcm, tb_lo, tb_hi, th_e_max, t_step, g_step, the_min;
   double r_pn, r_pt, r_hr, r_xi, r_rout;  // v4.0 parametric RIAF (model 3)
   int s_flow, s_nar; double s_alpha, s_rin, s_rout, s_lo, s_hi;  // E1 spherical inflow (model 4)
+  cudaTextureObject_t d_tex[2]; int d_nr, d_nth, d_nph; double d_l0, d_dl, d_mumax, d_gain;  // Level A debris (model 6): grid textures (A, B), ln r_min, ln(r_max/r_min), mu_max, brightness gain
+  int d_gridless = 0;
+  int d_overlay = 0;
+  const float4* d_part_pos = nullptr;
+  const float4* d_part_vel = nullptr;
+  const int* d_cell_start = nullptr;
+  const int* d_cell_end = nullptr;
+  const int* d_cell_indices = nullptr;
   double c_mu, c_wmu, c_th, c_w, c_alpha, c_rout, c_lo, c_hi;  // E2 dual-cone jet walls (model 5): c_mu = cos theta_c, c_wmu = w sin theta_c (width in mu)
   int emis;
   int vol, v_sub;                // v0.9b: thick disk (Gaussian layer + radiative transport)
@@ -85,6 +96,12 @@ struct KP {
   const float* lut;
   cudaTextureObject_t sky, sky2;
   int wh, wh_ellis; double wh_rho, wh_a, wh_M, wh_lc, wh_lmax;  // v2.1d: wormhole (model in the main kernel)
+  cudaTextureObject_t wh_lut = 0;  // Priority #2: TMU LUT for wormhole psi(alpha)
+  int wavefront = 0;  // Priority #3: split-phase wavefront kernel
+  int polarized = 0;  // Phase 2: full 4-Stokes polarized GRRT
+  float4* stokes = nullptr;  // w * h * (I, Q, U, V) accumulator in cgs intensity
+  const int* active_quads = nullptr; int n_active_quads = 0;  // Priority #4: adaptive quad list
+  uint32_t* adapt_aux = nullptr;  // packed (fate<<28)|(disk_hit<<27)|steps from base sample for geometric refinement
   unsigned long long* stats;  // [0] sum of steps, [1] sum of per-warp maxima * 32, [2] maximum, [3] sanitised pixels (non-finite value -> black), [4] 1 + index of the last pixel whose ray hit max_steps, [5] how many
 };
 
@@ -207,22 +224,24 @@ __device__ __forceinline__ double3 camera_ray(const KP& p, double x, double y) {
 // = E_emit d(lambda), d(lambda) = Sigma d(Mino)). B = shifted black-body colour (LUT at T_obs = g T(r)), without aesthetic
 // noise (the physical turbulence is left for v0.9c).
 // v0.9c: 3D value noise and fbm in float (same as the core's turb::vnoise/fbm), turbulence in the frame rotating with Omega(r), hot spot
-__device__ float vnoise_f(float x, float y, float z) {
-  const float fxf = floorf(x), fyf = floorf(y), fzf = floorf(z);
-  const int xi = int(fxf), yi = int(fyf), zi = int(fzf);
-  const float fx = x - fxf, fy = y - fyf, fz = z - fzf;
-  auto sm = [](float t) { return t * t * (3.f - 2.f * t); };
-  const float sx = sm(fx), sy = sm(fy), sz = sm(fz);
-  float r = 0.f;
-  for (int dz = 0; dz < 2; ++dz)
-    for (int dy = 0; dy < 2; ++dy)
-      for (int dx = 0; dx < 2; ++dx) {
-        const float hv = float(hash3(uint32_t(xi + dx), uint32_t(yi + dy), uint32_t(zi + dz)) & 0xFFFFFF) * (1.f / 16777216.f);
-        r += hv * (dx ? sx : 1.f - sx) * (dy ? sy : 1.f - sy) * (dz ? sz : 1.f - sz);
-      }
-  return r;
+__device__ __forceinline__ uint32_t hash_mix(uint32_t h) {  // the finaliser of hash3
+  h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
+  return h;
 }
-__device__ float fbm_f(float x, float y, float z) {
+__device__ __forceinline__ float vnoise_f(float x, float y, float z) {
+  const float fxf = floorf(x), fyf = floorf(y), fzf = floorf(z);
+  const float fx = x - fxf, fy = y - fyf, fz = z - fzf;
+  const float sx = fx * fx * (3.f - 2.f * fx), sy = fy * fy * (3.f - 2.f * fy), sz = fz * fz * (3.f - 2.f * fz);
+  // same lattice hash as hash3, with the per-axis products computed once (the next lattice point is one constant further)
+  const uint32_t a0 = uint32_t(int(fxf)) * 0x9E3779B1u, a1 = a0 + 0x9E3779B1u, b0 = uint32_t(int(fyf)) * 0x85EBCA6Bu, b1 = b0 + 0x85EBCA6Bu;
+  const uint32_t c0 = uint32_t(int(fzf)) * 0xC2B2AE35u, c1 = c0 + 0xC2B2AE35u;
+  auto v = [](uint32_t h) { return float(hash_mix(h) & 0xFFFFFF) * (1.f / 16777216.f); };
+  auto mixf = [](float p, float q, float t) { return __fmaf_rn(t, q - p, p); };
+  auto edge = [&](uint32_t bc) { return mixf(v(a0 ^ bc), v(a1 ^ bc), sx); };
+  return mixf(mixf(edge(b0 ^ c0), edge(b1 ^ c0), sy), mixf(edge(b0 ^ c1), edge(b1 ^ c1), sy), sz);
+}
+// __noinline__: one shared copy is ~8% faster in the 3D filament kernel than letting the compiler inline it (measured, notes/physics/48)
+__device__ __noinline__ float fbm_f(float x, float y, float z) {
   float s = 0.f, wsum = 0.f, w = 1.f, f = 1.f;
   for (int k = 0; k < turb::kOct; ++k) {
     s += w * (2.f * vnoise_f(f * x + 17.31f * k, f * y + 5.77f * k, f * z + 11.13f * k) - 1.f);
@@ -257,7 +276,7 @@ __device__ __forceinline__ float wh_drdl(const KP& p, float l) {
   return copysignf(0.63661977f * atanf(x), l);
 }
 // viewing ray from the camera at rest at l_c with cos(alpha) = initial p_l; returns the final side (+1/-1) and the angle psi swept in the plane (with flat tail)
-__device__ void wh_trace(const KP& p, float cos_alpha, float sin_alpha, int& side, float& psi_out) {
+__device__ void wh_trace_exact(const KP& p, float cos_alpha, float sin_alpha, int& side, float& psi_out) {
   const float lc = p.f.wh_lc, lmax = p.f.wh_lmax, rho = p.f.wh_rho;
   const float B = wh_r(p, lc) * sin_alpha, B2 = B * B;
   float l = lc, pl = cos_alpha, psi = 0.f;
@@ -277,6 +296,24 @@ __device__ void wh_trace(const KP& p, float cos_alpha, float sin_alpha, int& sid
     psi += h / 6.f * (k1[2] + 2.f * k2[2] + 2.f * k3[2] + k4[2]);
   }
   side = l > 0.f ? 1 : -1; psi_out = psi;  // did not terminate: ray trapped near the turning radius
+}
+__device__ void wh_trace(const KP& p, float cos_alpha, float sin_alpha, int& side, float& psi_out) {
+  if (p.wh_lut) {
+    // Symmetric lookup in alpha = acos(ca_sym) in [0, pi] so mirror frames (l = +4 vs l = -4) are bit-identical
+    // and psi(alpha) is smooth at alpha = 0, pi (unlike cos_alpha, where d(psi)/d(cos_alpha) diverges).
+    const float ca_sym = p.f.wh_lc < 0.f ? -cos_alpha : cos_alpha;
+    const float alpha = atan2f(sin_alpha, ca_sym);
+    const float u = alpha * 0.3183098861837907f;
+    const float2 v = tex1D<float2>(p.wh_lut, u);
+    // Adjacent texels with opposite side or high curvature (|v.y| < 1.0) fall back to exact RK4.
+    if (fabsf(v.y) > 0.99999f) {
+      const int s_abs = v.y > 0.f ? 1 : -1;
+      side = p.f.wh_lc < 0.f ? -s_abs : s_abs;
+      psi_out = v.x;
+      return;
+    }
+  }
+  wh_trace_exact(p, cos_alpha, sin_alpha, side, psi_out);
 }
 // v2.6: disk structure (aesthetic): logarithmic spiral arms rotating as a rigid pattern (density wave, angular velocity arm_om),
 // radial rings with gaps (1D noise in ln r) and variable thickness (hmod >= 1, so that the layer's step limit, based on sigma(r), stays safe)
@@ -313,6 +350,16 @@ __device__ float spot_factor_f(const KP& p, float r, float phi, float mu, float 
   const float d2 = r * r + rh * rh - 2.f * r * rh * cosf(phi - ph) + z * z;
   const float s = p.f.spot_size;
   return powf(1.f + amp * __expf(-0.5f * d2 / (s * s)), 0.25f);
+}
+
+// Level B hot spot in GRMHD mode: amp G with the same Gaussian and orbit as spot_factor_f (--spot r,phi,size,amp; phase at the disk time), applied as a DENSITY bump n_e -> n_e (1 + amp G)
+// (Theta_e and B unchanged: a clump of extra electrons orbiting at the Keplerian rate of its radius, the usual model of Sgr A* flares).
+__device__ float spot_density_f(const KP& p, float r, float phi, float mu) {
+  if (p.spot_amp <= 0.0) return 0.f;
+  const float rh = p.f.spot_r, z = r * mu;
+  const float d2 = r * r + rh * rh - 2.f * r * rh * cosf(phi - p.f.spot_ph) + z * z;
+  const float s = p.f.spot_size;
+  return p.f.spot_amp * __expf(-0.5f * d2 / (s * s));
 }
 
 // ---- v2.2b: Fishbone-Moncrief torus + thermal synchrotron (core/include/bhs/torus.hpp and synchrotron.hpp; here in double, gas only) ----
@@ -587,6 +634,48 @@ __device__ bool grmhd_sample(const KP& p, float r, float mu, float phi_bl, GrmPt
 }
 
 // MODEL: -1 = chosen at run time (test hooks); 0 = layer, 1 = torus, 2 = GRMHD (specialised kernels: fewer registers)
+constexpr float kFilMinDepth = 1e-4f;  // see add_filaments: 1e-4 changes pixels by <= 11/255 (mean 0.005); 1e-3 reached 20/255
+struct FilNoise { float fil1, fil2, clump, dust; };  // the raw noises (fbm, zero mean) of one copy of the 3D filaments
+// one copy at the advection time tem_win; seed moves along the first noise coordinate (a different copy with the same statistics)
+__device__ __noinline__ FilNoise disk_filaments_noise(const KP& p, float r, float rout, float phd, float tem_win, float r32, float af, float mu, float seed) {
+  const float ph_k = phd - tem_win / (r32 + af), lr = logf(r);
+  float sc, cc; sincosf(ph_k, &sc, &cc);
+  // 3D domain warping along Keplerian shear so filaments swirl organically rather than forming rigid rings
+  const float wx = fbm_f(4.2f * lr + 0.6f * cc + seed, 1.6f * cc, 1.6f * sc + 3.0f * mu);
+  const float wy = fbm_f(4.2f * lr - 0.6f * sc + seed, 1.6f * sc, 1.6f * cc - 3.0f * mu);
+  FilNoise n;
+  n.fil1 = fbm_f(14.f * lr + 1.4f * cc + 2.1f * wx + seed, 2.2f * cc + 0.8f * sc + 1.5f * wy, 2.2f * sc + 6.f * mu + 1.1f * wx);
+  n.fil2 = fbm_f(28.f * lr - 1.1f * sc + 1.6f * wy + seed, 3.4f * cc + 1.2f * wx, 3.4f * sc + 10.f * mu);
+  n.clump = fbm_f(3.5f * lr + 0.8f * wx + seed, 1.4f * cc, 1.4f * sc);
+  n.dust = fbm_f(5.f * lr + wx + seed, 2.f * cc, 2.f * sc + 4.f * mu);
+  return n;
+}
+__device__ __noinline__ void disk_filaments_eval(const KP& p, float r, float rout, float phd, float tem, float r32, float af, float mu, float z, float H, float w, float& alpha, float& T_fil, float& alpha_dust) {
+  // Radial clocks (shear.hpp): every radial band renews its filaments on its own clock, after a fixed angle of its orbit, so there is no instant at which the
+  // disk is renewed and the shear stays bounded. The copies are mixed on the RAW noises, before the non-linear ridges / shadow.
+  const float lr = logf(r);
+  FilNoise n = {0.f, 0.f, 0.f, 0.f};
+  float sum_w2 = 0.f;
+  for (int band = 0; band < 2; ++band)
+    for (int c = 0; c < shear::kCopies; ++c) {
+      const auto k = shear::radial_copy(lr, tem, af, band, c);
+      if (k.weight < 1e-3f) continue;  // skips the noise of copies that hardly count
+      const FilNoise m = disk_filaments_noise(p, r, rout, phd, k.age, r32, af, mu, k.seed);
+      n.fil1 += k.weight * m.fil1; n.fil2 += k.weight * m.fil2; n.clump += k.weight * m.clump; n.dust += k.weight * m.dust;
+      sum_w2 += k.weight * k.weight;
+    }
+  const float norm = rsqrtf(sum_w2);  // zero-mean noises: keeps their variance (sum_w2 > 0.3, test_shear.cpp)
+  n.fil1 *= norm; n.fil2 *= norm; n.clump *= norm; n.dust *= norm;
+  const float ridge = powf(fmaxf(0.f, 1.f - fabsf(n.fil1)), 2.2f) * (0.55f + 0.65f * powf(fmaxf(0.f, 1.f - fabsf(n.fil2)), 1.8f));
+  const float clump = 0.35f + 0.85f * fmaxf(0.f, 0.5f + 0.5f * n.clump);
+  const float dust_n = fmaxf(0.f, -n.fil1) * (0.4f + 0.6f * fmaxf(0.f, -n.dust));
+  alpha *= (0.12f + p.f.disk_filaments * 3.2f * ridge * clump);
+  // No self-shadow term on the temperature (removed 2026-11-28): lowering T of a cool black body by up to 32 % left the outer disk almost black.
+  T_fil = 0.72f + 0.55f * fminf(1.2f, ridge);
+  const float dust_r = fminf(1.f, fmaxf(0.f, (r - 0.42f * rout) / (0.40f * rout)));
+  alpha_dust = p.f.disk_filaments * 2.1f * dust_r * dust_n * w * p.f.v_tau / (2.50662827f * H) * __expf(-0.5f * z * z / (H * H));
+}
+
 template <int MODEL = -1>
 struct VolAccT {
   static constexpr bool kActive = true;
@@ -618,6 +707,7 @@ struct VolAccT {
   // model step limit: torus = ~0.6 M of path per step (Sigma dMino ~ length) inside the gas region; layer = no limit
   __device__ float cap(float r) const {
     if (mdl() == 2) return r < p.f.g_rcap ? fminf(p.f.g_step * r, 2.f) / (r * r + float(p.a * p.a)) : 1e30f;  // ds ~ g_step r (the radial cell is 0.022 r)
+    if (mdl() == 6) return r < 1.05f * expf(float(p.d_l0 + p.d_dl)) ? 0.01f * r / (r * r + float(p.a * p.a)) : 1e30f;  // ds ~ r/100: thinner than a cell of the ring (dmu = 0.016)
     if (mdl() == 5) return r < 1.05f * p.f.c_rout ? 0.1f * r / (r * r + float(p.a * p.a)) : 1e30f;
     if (mdl() == 4) return r < 1.05f * p.f.s_rout ? 0.1f * r / (r * r + float(p.a * p.a)) : 1e30f;  // ds ~ r/10 (j ~ r^-alpha: smooth on the scale r)
     if (mdl() == 3) return r < 1.5f * p.f.r_rout ? fminf(0.5f, 0.25f * p.f.r_hr * r) / (r * r + float(p.a * p.a)) : 1e30f;  // ds ~ a quarter of the local scale height
@@ -661,6 +751,25 @@ struct VolAccT {
     const float pb = pt * o.b[0] + pr * o.b[1] + pth * o.b[2] + pp * o.b[3];
     const float cB = fminf(1.f, fmaxf(-1.f, pb / E)), sinB = sqrtf(fmaxf(0.f, 1.f - cB * cB));
     const float g = float(eobs) * float(dop) / E, thI = o.thI;
+    if (p.grmhd_optical) {
+      if (o.rho < 0.02f) return;
+      const float Sig = r * r + a * a * mu * mu;
+      const float dtau = p.f.v_tau * o.rho * o.rho * E * Sig * dM;
+      const float Tobs = g * p.f.tpeak * powf(fmaxf(thI / 0.0025f, 0.f), 0.35f);
+      float3 c = make_float3(0.f, 0.f, 0.f);
+      if (Tobs > float(kT0)) {
+        const float xx = logf(fminf(Tobs, float(kT1)) / float(kT0)) / logf(float(kT1 / kT0)) * (lut::kN - 1);
+        const int idx = min(lut::kN - 2, int(xx));
+        const float ff = xx - idx;
+        c = make_float3((1.f - ff) * p.lut[3 * idx] + ff * p.lut[3 * idx + 3],
+                        (1.f - ff) * p.lut[3 * idx + 1] + ff * p.lut[3 * idx + 4],
+                        (1.f - ff) * p.lut[3 * idx + 2] + ff * p.lut[3 * idx + 5]);
+      }
+      const float wgt = trans * (-expm1f(-dtau)) * p.f.exposure;
+      I.x += wgt * c.x; I.y += wgt * c.y; I.z += wgt * c.z;
+      trans *= __expf(-dtau);
+      return;
+    }
     float thE;
     if (p.el_model == 2) thE = p.f.g_ce * thI;
     else if (p.el_model == 1) {  // R_high, EHT convention (ipole; EHT GRRT formula list eq. 8): Theta_e = (m_p/m_e)(ge-1)(gp-1)/((gp-1) + (ge-1) R) u/rho, ge = 4/3, gp = 5/3
@@ -669,7 +778,7 @@ struct VolAccT {
     else thE = thI * float(synch::kMp / synch::kMe) / (1.f + p.f.ti_te);
     if (thE < p.f.the_min || sinB <= 0.f) return;
     // v2.2h: all the transport in float (FP64 is 1/64 of the rate on the RTX 5080); the intervals fit in float (j ~ 1e-14..1e-22, ds ~ 1e14 cm)
-    const float ne = o.rho * float(p.g_rho_unit / (synch::kMp + synch::kMe)), Bg = o.absb * p.f.g_b_unit;
+    const float ne = o.rho * (1.f + spot_density_f(p, rf, phif + p.f.phi, muf)) * float(p.g_rho_unit / (synch::kMp + synch::kMe)), Bg = o.absb * p.f.g_b_unit;
     const float nuB = float(synch::kE / (2.0 * M_PI * synch::kMe * synch::kC)) * Bg, nu_em = p.f.nu_obs / g;
     const float j = synch_j<float>(p.emis, ne, thE, nuB, sinB, nu_em);
     if (!(j > 0.f)) return;
@@ -727,11 +836,153 @@ struct VolAccT {
     const float ds = E * Sig * dM;  // proper length in the gas frame (affine dlambda = Sigma dMino, nu_gas = E)
     Irad += double(g * g * g * g * j * ds);
   }
+  // Level A, debris: density and mean covariant 4-velocity (u_t, u_r, u_theta, u_phi) of the particle cloud at (r, mu, phi) from the grid textures; optically thin, I += g^3 j ds
+  // with j = gain * number density (cells counted per proper volume r^3 dlnr dmu dphi). The photon (traced backwards, E = 1) has k_t = -1, k_phi = L, k_r = -+sqrt(R)/Delta (sign from y1),
+  // k_theta = +-sqrt(M/(1 - mu^2)) (sign from y3), as in add_grmhd (here in BL: the particles are BL geodesics); the gas-frame energy is E = -g^{mu nu} k_mu u_nu with the BL inverse metric.
+  __device__ __noinline__ double eval_debris_gridless(float r, float mu, float ph_world, float dM, float y1, float y3) {
+    const float a = p.f.a, Lp = L;
+    const float u_r = (logf(r) - float(p.d_l0)) / float(p.d_dl);
+    const float u_m = (mu + float(p.d_mumax)) / (2.f * float(p.d_mumax));
+    if (u_r < 0.f || u_r >= 1.f || u_m < 0.f || u_m >= 1.f) return 0.0;
+    float ph = ph_world * 0.15915494f; ph -= floorf(ph);
+    const int ib = min(p.d_nr - 1, max(0, int(u_r * float(p.d_nr))));
+    const int jb = min(p.d_nth - 1, max(0, int(u_m * float(p.d_nth))));
+    const int kb = min(p.d_nph - 1, max(0, int(ph * float(p.d_nph))));
+    const int cid = (kb * p.d_nth + jb) * p.d_nr + ib;
+    const int s_idx = p.d_cell_start[cid], e_idx = p.d_cell_end[cid];
+    if (s_idx >= e_idx) return 0.0;
+    const float s2 = fmaxf(1e-12f, 1.f - mu * mu), sin_th = sqrtf(s2), Delta = r * r - 2.f * r + a * a;
+    if (!(Delta > 0.f)) return 0.0;
+    float sp, cp; sincosf(ph_world, &sp, &cp);
+    const float rx = r * sin_th * cp, ry = r * sin_th * sp, rz = r * mu;
+    const float Rr = (r * r + a * a - a * Lp) * (r * r + a * a - a * Lp) - Delta * ((Lp - a) * (Lp - a) + Qc);
+    const float Mm = (1.f - mu * mu) * (Qc + a * a * mu * mu) - Lp * Lp * mu * mu;
+    const float krr = (y1 > 0.f ? -1.f : 1.f) * sqrtf(fmaxf(Rr, 0.f)) / Delta;
+    const float kth = (y3 >= 0.f ? 1.f : -1.f) * sqrtf(fmaxf(Mm, 0.f) / s2);
+    const float Sig = r * r + a * a * mu * mu, rr = r * r + a * a, Aa = rr * rr - a * a * Delta * s2;
+    const float gtt = -Aa / (Sig * Delta), gtp = -2.f * a * r / (Sig * Delta), gpp = (Delta - a * a * s2) / (Sig * Delta * s2), grr = Delta / Sig, gthth = 1.f / Sig;
+    const float kt = -1.f, kp = Lp;
+    const float gain = float(p.d_gain);
+    double acc = 0.0;
+    for (int idx = s_idx; idx < e_idx; ++idx) {
+      const int pid = p.d_cell_indices ? p.d_cell_indices[idx] : idx;
+      const float4 pos = p.d_part_pos[pid];
+      const float dx = rx - pos.x, dy = ry - pos.y, dz = rz - pos.z;
+      const float arg = (dx * dx + dy * dy + dz * dz) * pos.w;
+      if (arg >= 4.5f) continue;
+      const float4 u = p.d_part_vel[pid];
+      const float E = -(gtt * kt * u.x + gtp * (kt * u.w + kp * u.x) + gpp * kp * u.w + grr * krr * u.y + gthth * kth * u.z);
+      if (!(E > 1e-6f) || !isfinite(E)) continue;
+      const float norm = pos.w * sqrtf(pos.w) * 0.17958712f;
+      const float n_dens = norm * __expf(-arg);
+      const float g = float(eobs) * float(dop) / E, j = gain * n_dens, ds = E * Sig * dM;
+      acc += double(g * g * g * j * ds);
+    }
+    return acc;
+  }
+  __device__ void add_debris(float rf, float muf, float phif, float dM, float y1, float y3) {
+    const float r = rf, mu = muf, a = p.f.a, Lp = L;
+    const float ph_world = phif + p.f.phi;
+    if (p.d_gridless) {
+      const double acc = eval_debris_gridless(r, mu, ph_world, dM, y1, y3);
+      if (acc > 0.0) {
+        if (mdl() == 0 && p.d_overlay) {
+          const float glow = trans * float(acc) * p.f.exposure;
+          I.x += glow * 1.35f;
+          I.y += glow * 0.88f;
+          I.z += glow * 0.42f;
+        } else {
+          Irad += acc;
+        }
+      }
+      return;
+    }
+    const float fi = (logf(r) - float(p.d_l0)) / float(p.d_dl) * float(p.d_nr - 1);
+    const float fj = (mu + float(p.d_mumax)) / (2.f * float(p.d_mumax)) * float(p.d_nth - 1);
+    if (fi < 0.f || fi > float(p.d_nr - 1) || fj < 0.f || fj > float(p.d_nth - 1)) return;
+    float ph = ph_world * 0.15915494f; ph -= floorf(ph);  // the ray's phi is relative to the camera: add its azimuth (the cloud is not axisymmetric)
+    const float fk = ph * float(p.d_nph);
+    const float sx = (fi + 0.5f) / float(p.d_nr), sy = (fj + 0.5f) / float(p.d_nth), sz = (fk + 0.5f) / float(p.d_nph);
+    const float4 A = tex3D<float4>(p.d_tex[0], sx, sy, sz), B = tex3D<float4>(p.d_tex[1], sx, sy, sz);
+    if (!(A.x > 1e-7f)) return;
+    const float inv = 1.f / A.x, ut = A.y * inv, ur = A.z * inv, uth = A.w * inv, uph = B.x * inv;
+    const float s2 = fmaxf(1e-12f, 1.f - mu * mu), Delta = r * r - 2.f * r + a * a;
+    if (!(Delta > 0.f)) return;
+    const float Rr = (r * r + a * a - a * Lp) * (r * r + a * a - a * Lp) - Delta * ((Lp - a) * (Lp - a) + Qc), Mm = (1.f - mu * mu) * (Qc + a * a * mu * mu) - Lp * Lp * mu * mu;
+    const float krr = (y1 > 0.f ? -1.f : 1.f) * sqrtf(fmaxf(Rr, 0.f)) / Delta, kth = (y3 >= 0.f ? 1.f : -1.f) * sqrtf(fmaxf(Mm, 0.f) / s2);
+    const float Sig = r * r + a * a * mu * mu, rr = r * r + a * a, Aa = rr * rr - a * a * Delta * s2;
+    const float gtt = -Aa / (Sig * Delta), gtp = -2.f * a * r / (Sig * Delta), gpp = (Delta - a * a * s2) / (Sig * Delta * s2), grr = Delta / Sig, gthth = 1.f / Sig;
+    const float kt = -1.f, kp = Lp;
+    const float E = -(gtt * kt * ut + gtp * (kt * uph + kp * ut) + gpp * kp * uph + grr * krr * ur + gthth * kth * uth);
+    if (!(E > 1e-6f) || !isfinite(E)) return;
+    const float dl = float(p.d_dl) / float(p.d_nr - 1), dmu = 2.f * float(p.d_mumax) / float(p.d_nth - 1), dph = 6.2831853f / float(p.d_nph);
+    const float n = A.x / (r * r * r * dl * dmu * dph);
+    const float g = float(eobs) * float(dop) / E, j = float(p.d_gain) * n, ds = E * Sig * dM;
+    Irad += double(g * g * g * j * ds);
+  }
+  __device__ __noinline__ void add_filaments(float r, float mu, float phi, float dM) {
+    if (r <= p.f.rin) return;
+    const float rout = p.f.rout, es = p.f.edge_soft;
+    float w = 1.f;
+    if (es > 0.f) { const float t = fminf(1.f, fmaxf(0.f, (r - rout * (1.f - es)) / (rout * 2.f * es))); w = 1.f - t * t * (3.f - 2.f * t); }
+    else if (r >= rout) return;
+    if (w <= 0.f) return;
+    const float phd = phi + p.f.phi, tem = slow ? p.f.disk_time - (T - tref) : p.f.disk_time;
+    const float H = sigma(r) * r * disk_hmod_f(p, r, phd, tem), z = r * mu;
+    float alpha = w * p.f.v_tau / (2.50662827f * H) * __expf(-0.5f * z * z / (H * H));
+    if (alpha < 1e-9f) return;
+    const float layer = alpha;  // the smooth Gaussian layer, before any structure
+    const float rs = sqrtf(r), r32 = r * rs, r34 = rs * sqrtf(rs), af = p.f.a;
+    alpha *= turb_density_f(p, r, phd, mu, sigma(r), 1.f / (r32 + af), tem) * disk_struct_f(p, r, phd, tem);
+    const float den_ut = r32 - 3.f * rs + 2.f * af;
+    if (!(den_ut > 0.f)) return;
+    const float ut = (r32 + af) / (r34 * sqrtf(den_ut));
+    const float e_emit = fabsf(ut * (1.f - L / (r32 + af)));
+    if (!(e_emit > 1e-6f) || !isfinite(e_emit)) return;
+    const float Sig = r * r + af * af * mu * mu;
+    // The filament noise is by far the most expensive part of a sample: skip it where the sample cannot matter. trans * (optical depth) bounds the share of
+    // the pixel the sample can add or hide; the depth is the largest the filaments can give for |mixed noise| <= 1 (ridge <= 1.2, clump <= 1.2, dust <= 1).
+    const float df = p.f.disk_filaments;
+    if (trans * (alpha * (0.12f + df * 3.2f * 1.2f * 1.2f) + df * 2.1f * layer) * e_emit * Sig * dM < kFilMinDepth) return;
+    float T_fil = 1.f, alpha_dust = 0.f;
+    disk_filaments_eval(p, r, rout, phd, tem, r32, af, mu, z, H, w, alpha, T_fil, alpha_dust);
+    const float dtau_hot = alpha * e_emit * Sig * dM, dtau = dtau_hot + alpha_dust * e_emit * Sig * dM;
+    float g = eobs * dop / e_emit;
+    if (p.beaming != 1.0) g = powf(g, p.f.beaming);
+    float Tprof;
+    if (p.nt) {
+      if (r >= p.f.nt_rout) Tprof = p.nt_tab[p.nt_n - 1] * powf(r / p.f.nt_rout, -0.75f);
+      else {
+        const float lmin = logf(p.f.nt_rin), lmax = logf(p.f.nt_rout), x = (logf(r) - lmin) / (lmax - lmin) * (p.nt_n - 1);
+        const int i = min(p.nt_n - 2, int(x)); const float f = x - i;
+        Tprof = (1.f - f) * p.nt_tab[i] + f * p.nt_tab[i + 1];
+      }
+    } else {
+      Tprof = powf(powf(r, -3.f) * (1.f - sqrtf(p.f.rin / r)) / p.f.fnorm, 0.25f);
+    }
+    const float Tobs = g * p.f.tpeak * Tprof * T_fil * spot_factor_f(p, r, phd, mu, tem);
+    float3 c = make_float3(0.f, 0.f, 0.f);
+    if (Tobs > float(kT0)) {
+      const float xx = logf(fminf(Tobs, float(kT1)) / float(kT0)) / logf(float(kT1 / kT0)) * (lut::kN - 1);
+      const int i = min(lut::kN - 2, int(xx)); const float f = xx - i;
+      c = make_float3((1.f - f) * p.lut[3 * i] + f * p.lut[3 * i + 3], (1.f - f) * p.lut[3 * i + 1] + f * p.lut[3 * i + 4], (1.f - f) * p.lut[3 * i + 2] + f * p.lut[3 * i + 5]);
+    }
+    const float wgt = trans * (-expm1f(-dtau)) * (dtau > 1e-12f ? dtau_hot / dtau : 1.f) * p.f.exposure;
+    I.x += wgt * c.x; I.y += wgt * c.y; I.z += wgt * c.z;
+    trans *= __expf(-dtau);
+    if (T_half < 0.f && trans < 0.5f) T_half = T;
+  }
   __device__ void add(float r, float mu, float phi, float dM, float y1 = 0.f, float y3 = 0.f) {
     if (mdl() == 2) { add_grmhd(r, mu, phi, dM, y1, y3); return; }
     if (mdl() == 4) { add_sph(r, mu, dM, y1); return; }
+    if (mdl() == 6) { add_debris(r, mu, phi, dM, y1, y3); return; }
     if (mdl() == 5) { add_cones(r, mu, dM, y1); return; }
     if (mdl() == 1 || mdl() == 3) { add_torus(r, mu, dM); return; }
+    if (p.f.disk_filaments > 0.f) {
+      add_filaments(r, mu, phi, dM);
+      if (mdl() == 0 && p.d_overlay && p.d_gridless) add_debris(r, mu, phi, dM, y1, y3);
+      return;
+    }
     if (r <= p.f.rin) return;
     const float rout = p.f.rout, es = p.f.edge_soft;
     float w = 1.f;
@@ -785,14 +1036,16 @@ struct VolAccT {
 };
 using VolAcc = VolAccT<-1>;
 
-// PREC: -1 = chosen at run time (hooks); 0 = double, 1 = float, 2 = mixed (double state, float derivatives) -- at compile time in the specialised kernels
+// PREC: -1 = chosen at run time (hooks); 0 = double, 1 = float, 2 = mixed (double state, float derivatives), 3 = df64 (EFT on FP32), 4 = df64-mixed (df64 state, float derivatives)
 template <int PREC = -1, class V = VolAcc>
 __device__ __forceinline__ void trace_dispatch_vol(const KP& p, double nr, double nth, double nph, double rout, double atol, bk::Trace& tr, V& vol) {
   const double ap = p.phi_atol > 0 ? p.phi_atol : atol;
   const int pr = PREC >= 0 ? PREC : p.prec;
   if ((PREC < 0 || PREC == 0) && pr == 0) bk::trace<double, double, V, bk::KerrM>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, 0, &vol, p.q2, p.lam, p.r_tail, 0, p.zamo);
   else if ((PREC < 0 || PREC == 1) && pr == 1) bk::trace<float, float, V, bk::KerrM>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, 0, &vol, p.q2, p.lam, p.r_tail, 0, p.zamo);
-  else if (PREC < 0 || PREC == 2) bk::trace<double, float, V, bk::KerrM>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, 0, &vol, p.q2, p.lam, p.r_tail, 0, p.zamo);
+  else if ((PREC < 0 || PREC == 2) && pr == 2) bk::trace<double, float, V, bk::KerrM>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, 0, &vol, p.q2, p.lam, p.r_tail, 0, p.zamo);
+  else if ((PREC < 0 || PREC == 3) && pr == 3) bk::trace<bk::df64, bk::df64, V, bk::KerrM>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, 0, &vol, p.q2, p.lam, p.r_tail, 0, p.zamo);
+  else if (PREC < 0 || PREC == 4) bk::trace<bk::df64, float, V, bk::KerrM>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, 0, &vol, p.q2, p.lam, p.r_tail, 0, p.zamo);
 }
 
 template <int PREC, class M>
@@ -801,7 +1054,9 @@ __device__ __forceinline__ void trace_dispatch_m(const KP& p, double nr, double 
   const int pr = PREC >= 0 ? PREC : p.prec;
   if ((PREC < 0 || PREC == 0) && pr == 0) bk::trace<double, double, bk::NoVol, M>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, skip, (bk::NoVol*)nullptr, p.q2, p.lam, p.r_tail, p.integ, p.zamo);
   else if ((PREC < 0 || PREC == 1) && pr == 1) bk::trace<float, float, bk::NoVol, M>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, skip, (bk::NoVol*)nullptr, p.q2, p.lam, p.r_tail, p.integ, p.zamo);
-  else if (PREC < 0 || PREC == 2) bk::trace<double, float, bk::NoVol, M>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, skip, (bk::NoVol*)nullptr, p.q2, p.lam, p.r_tail, p.integ, p.zamo);
+  else if ((PREC < 0 || PREC == 2) && pr == 2) bk::trace<double, float, bk::NoVol, M>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, skip, (bk::NoVol*)nullptr, p.q2, p.lam, p.r_tail, p.integ, p.zamo);
+  else if ((PREC < 0 || PREC == 3) && pr == 3) bk::trace<bk::df64, bk::df64, bk::NoVol, M>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, skip, (bk::NoVol*)nullptr, p.q2, p.lam, p.r_tail, p.integ, p.zamo);
+  else if (PREC < 0 || PREC == 4) bk::trace<bk::df64, float, bk::NoVol, M>(p.a, p.dist, p.theta, nr, nth, nph, p.rin, rout, p.tol, atol, ap, p.l_min, p.r_far, p.max_steps, tr, skip, (bk::NoVol*)nullptr, p.q2, p.lam, p.r_tail, p.integ, p.zamo);
 }
 
 // v4.0: the metric is chosen once per ray and the whole trace is compiled for it (the Kerr path has no Lambda / charge test). Vol disks (layer, torus, GRMHD) are Kerr only.
@@ -821,16 +1076,31 @@ __device__ __forceinline__ void trace_dispatch(const KP& p, double nr, double nt
 // PREC: precision (0 double, 1 float, 2 mixed); MODEL: -1 = thin disk (surface), 0 = layer with thickness, 1 = torus, 2 = GRMHD.
 // The host chooses the instantiation (see launch_kernel): each one only contains the path it uses.
 
+#include "polarized_cuda.cuh"
 #include "interfaces.cuh"
+#include "wavefront.cuh"
 
-template <int PREC, int MODEL, int METRIC = kMetricKerrFamily>
+template <int PREC, int MODEL, int METRIC = kMetricKerrFamily, bool POL = false>
 __global__ void kernel(const KP p) {
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
   const int lq = lane & 3, lx = lq & 1, ly = lq >> 1, quad = lane >> 2;
-  const int tilesx = (p.w + 15) / 16;
-  const int bx = blockIdx.x % tilesx, by = blockIdx.x / tilesx;
-  const int px = bx * 16 + (warp & 1) * 8 + (quad & 3) * 2 + lx;
-  const int py = by * 8 + (warp >> 1) * 4 + (quad >> 2) * 2 + ly;
+  int px, py;
+  if (p.active_quads) {
+    const int q_global = blockIdx.x * 32 + (tid >> 2);
+    if (q_global < p.n_active_quads) {
+      const int qidx = p.active_quads[q_global];
+      const int qx_n = (p.w + 1) / 2;
+      px = (qidx % qx_n) * 2 + lx;
+      py = (qidx / qx_n) * 2 + ly;
+    } else {
+      px = p.w; py = p.h;
+    }
+  } else {
+    const int tilesx = (p.w + 15) / 16;
+    const int bx = blockIdx.x % tilesx, by = blockIdx.x / tilesx;
+    px = bx * 16 + (warp & 1) * 8 + (quad & 3) * 2 + lx;
+    py = by * 8 + (warp >> 1) * 4 + (quad >> 2) * 2 + ly;
+  }
   const bool inside = px < p.w && py < p.h;
 
   double jx = 0, jy = 0;
@@ -848,7 +1118,8 @@ __global__ void kernel(const KP p) {
   float u = 0.f, v = 0.f;
   bool sky_ok = false;
   int sky_id = 0;  // which sky the ray ends on (the wormhole has a 2nd one behind the throat)
-  int steps = 0;
+  int steps = 0, fate = 0, disk_hit = 0;
+  float4 stokes_sample = make_float4(0.f, 0.f, 0.f, 0.f);
   if (inside) {
     const double x = (2.0 * ((px + 0.5 + jx) / p.w) - 1.0) * p.tan_half * p.aspect;
     const double y = (1.0 - 2.0 * ((py + 0.5 + jy) / p.h)) * p.tan_half;
@@ -864,8 +1135,10 @@ __global__ void kernel(const KP p) {
       double3 nz; double dop;
       KerrZamoObserver::ray(p, x, y, nz, dop);  // moving observer: n' (camera basis) in the observer frame -> n in the ZAMO (aberration)
       bk::Trace tr;
-      if constexpr (MODEL >= 0) VolumeDisk<PREC, MODEL>::shade(p, nz, dop, rout, atol, tr, base, trans, col, steps);
+      if constexpr (POL && MODEL == 2) VolumeDiskPol<PREC>::shade(p, nz, dop, rout, atol, tr, base, trans, col, steps, stokes_sample);
+      else if constexpr (MODEL >= 0) VolumeDisk<PREC, MODEL>::shade(p, nz, dop, rout, atol, tr, base, trans, col, steps);
       else ThinDisk<PREC>::shade(p, nz, dop, rout, atol, tr, base, trans, col, steps);
+      fate = tr.fate; disk_hit = tr.disk_hit;
       if (!tr.disk_hit && trans > 0.0 && tr.fate == 0 && p.use_sky) {
         const double ph = tr.phi_end + p.phi;  // axisymmetry: the camera azimuth only adds
         double uu = 0.5 - ph / (2.0 * M_PI);
@@ -890,7 +1163,7 @@ __global__ void kernel(const KP p) {
       float2 gy = okV ? make_float2(sy * wrap(uV - u), sy * (vV - v)) : make_float2(0.f, 0.f);
       const cudaTextureObject_t tsel = (sky_id == 1 && p.sky2) ? p.sky2 : p.sky;
       const float4 s = p.sky_raw ? tex2DLod<float4>(tsel, u, v, 0.f) : tex2DGrad<float4>(tsel, u, v, gx, gy);
-      col = trans == 1.0 ? make_double3(p.sky_exposure * s.x, p.sky_exposure * s.y, p.sky_exposure * s.z)
+      col = (trans == 1.0 && base.x == 0.0 && base.y == 0.0 && base.z == 0.0) ? make_double3(p.sky_exposure * s.x, p.sky_exposure * s.y, p.sky_exposure * s.z)
                          : make_double3(base.x + trans * p.sky_exposure * s.x, base.y + trans * p.sky_exposure * s.y, base.z + trans * p.sky_exposure * s.z);
     }
   }
@@ -905,6 +1178,18 @@ __global__ void kernel(const KP p) {
     }
   }
   if (!inside) return;
+  if (p.adapt_aux) {
+    p.adapt_aux[size_t(py) * p.w + px] = (uint32_t(fate & 3) << 28) | (uint32_t(disk_hit != 0) << 27) | uint32_t(min(steps, 0xFFFFFF));
+  }
+  if constexpr (POL && MODEL == 2) {
+    if (p.stokes) {
+      if (!(isfinite(stokes_sample.x) && isfinite(stokes_sample.y) && isfinite(stokes_sample.z) && isfinite(stokes_sample.w))) {
+        stokes_sample = make_float4(0.f, 0.f, 0.f, 0.f);
+      }
+      float4& st = p.stokes[size_t(py) * p.w + px];
+      st.x += stokes_sample.x; st.y += stokes_sample.y; st.z += stokes_sample.z; st.w += stokes_sample.w;
+    }
+  }
   // v2.7: last line of defence: a non-finite value (a single NaN contaminates the bloom pyramid and the glare and ruins the whole frame) becomes black; counted in stats[3] for the audit
   if (!(isfinite(col.x) && isfinite(col.y) && isfinite(col.z))) { col = make_double3(0, 0, 0); if (p.stats) atomicAdd(&p.stats[3], 1ull); }
   double L = 0.2126 * col.x + 0.7152 * col.y + 0.0722 * col.z;
@@ -930,6 +1215,64 @@ __global__ void k_avg(const float4* acc, float4* hdr, int n, float inv) {
   if (i >= n) return;
   const float4 a = acc[i];
   hdr[i] = make_float4(a.x * inv, a.y * inv, a.z * inv, 1.f);
+}
+__global__ void k_avg4(const float4* acc, float4* dst, int n, float inv) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const float4 a = acc[i];
+  dst[i] = make_float4(a.x * inv, a.y * inv, a.z * inv, a.w * inv);
+}
+__global__ void k_pol_view(const float4* stokes_avg, float4* hdr, int n, int pol_view, float nu_obs, float tb_lo, float tb_hi) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const float4 st = stokes_avg[i];
+  const float I = fmaxf(st.x, 0.f);
+  const float tb_scale = 2.4179893e20f * float(synch::kC * synch::kC / (2.0 * synch::kKb)) / (nu_obs * nu_obs * 2.4179893e20f);
+  (void)tb_scale;
+  const float c2_2kb = 3.2547949e35f / (nu_obs * nu_obs);  // c^2 / (2 k_B nu^2)
+  const float Tb_I = I * c2_2kb;
+  const float span = fmaxf(tb_hi - tb_lo, 0.1f);
+  const float vis = fminf(1.f, fmaxf(0.f, (log10f(fmaxf(Tb_I, 1.f)) - tb_lo) / span));
+  float3 rgb = make_float3(0.f, 0.f, 0.f);
+  if (pol_view == 1) {
+    const float P = hypotf(st.y, st.z);
+    const float Tb = P * c2_2kb;
+    const float x = fminf(1.f, fmaxf(0.f, (log10f(fmaxf(Tb, 1.f)) - tb_lo) / span));
+    rgb.x = powf(fminf(1.f, 2.f * x), 2.2f);
+    rgb.y = powf(fminf(1.f, fmaxf(0.f, 2.f * x - 0.5f)), 2.2f);
+    rgb.z = powf(fminf(1.f, fmaxf(0.f, 2.f * x - 1.f)), 2.2f);
+  } else if (pol_view == 2) {
+    const float v = (I > 1e-30f) ? (st.w / I) : 0.f;
+    const float s = fminf(1.f, fabsf(v) / 0.05f);
+    const float w = vis * (0.15f + 0.85f * s);
+    if (v >= 0.f) rgb = make_float3(powf(w, 2.2f), powf(0.35f * w, 2.2f), powf(0.08f * vis, 2.2f));
+    else rgb = make_float3(powf(0.08f * vis, 2.2f), powf(0.45f * w, 2.2f), powf(w, 2.2f));
+  } else {
+    const float m = (I > 1e-30f) ? fminf(1.f, hypotf(st.y, st.z) / I) : 0.f;
+    const float r = vis * fminf(1.f, 1.5f * m);
+    const float g = vis * fminf(1.f, 0.25f + 0.75f * m);
+    const float b = vis * fmaxf(0.15f, 1.f - 0.75f * m);
+    rgb = make_float3(powf(r, 2.2f), powf(g, 2.2f), powf(b, 2.2f));
+  }
+  hdr[i] = make_float4(rgb.x, rgb.y, rgb.z, 1.f);
+}
+__global__ void k_evpa_grid(const float4* stokes_avg, int w, int h, float4* grid, int gx, int gy) {
+  const int ix = blockIdx.x * blockDim.x + threadIdx.x;
+  const int iy = blockIdx.y * blockDim.y + threadIdx.y;
+  if (ix >= gx || iy >= gy) return;
+  const int x0 = (ix * w) / gx, x1 = max(x0 + 1, ((ix + 1) * w) / gx);
+  const int y0 = (iy * h) / gy, y1 = max(y0 + 1, ((iy + 1) * h) / gy);
+  float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
+  int cnt = 0;
+  for (int y = y0; y < y1 && y < h; ++y) {
+    for (int x = x0; x < x1 && x < w; ++x) {
+      const float4 s = stokes_avg[size_t(y) * w + x];
+      sum.x += s.x; sum.y += s.y; sum.z += s.z; sum.w += s.w;
+      ++cnt;
+    }
+  }
+  const float inv = 1.f / float(max(1, cnt));
+  grid[size_t(iy) * gx + ix] = make_float4(sum.x * inv, sum.y * inv, sum.z * inv, sum.w * inv);
 }
 __device__ __forceinline__ float4 ld(const float4* t, int w, int h, int x, int y) {
   return t[size_t(min(max(y, 0), h - 1)) * w + min(max(x, 0), w - 1)];
@@ -1301,6 +1644,7 @@ struct State {
   cudaTextureObject_t grm_theta_tex = 0;
   grmhd::Header grm_h;
   bool grm_loaded = false;
+  cudaArray_t d_arr[2] = {nullptr, nullptr}; cudaTextureObject_t d_tex[2] = {0, 0}; int d_nr = 0, d_nth = 0, d_nph = 0; double d_rmin = 1, d_rmax = 1, d_mumax = 0.5; bool d_loaded = false;  // Level A debris grid
   cudaMipmappedArray_t mm = nullptr, mm2 = nullptr;  // mm2/sky2: 2nd sky (wormhole)
   cudaTextureObject_t sky = 0, sky2 = 0;
   bool has_sky = false;
@@ -1332,6 +1676,40 @@ struct State {
   Timing last{};
   cudaGraphicsResource_t gres = nullptr;
   int gw = 0, gh = 0;
+  // Priority #2: TMU LUT for wormhole psi(alpha)
+  cudaArray_t wh_lut_arr = nullptr; cudaTextureObject_t wh_lut_tex = 0; float2 *wh_lut_dev = nullptr, *wh_lut_cert = nullptr;
+  int wh_k_ellis = -1; double wh_k_rho = 0, wh_k_a = 0, wh_k_M = 0, wh_k_lc = 0, wh_k_lmax = 0;
+  wf::Buffers wf_buf;
+  int* adapt_quads = nullptr; int adapt_cap = 0; int* adapt_cnt = nullptr; int* adapt_hcnt = nullptr;
+  uint32_t* adapt_aux = nullptr;
+  float4* stokes = nullptr;
+  float4* stokes_avg = nullptr;
+  size_t stokes_cap = 0;
+  float4* evpa_grid = nullptr;
+  size_t evpa_cap = 0;
+  int d_gridless = 0;
+  int d_overlay = 0;
+  float4* d_part_pos = nullptr;
+  float4* d_part_vel = nullptr;
+  int* d_cell_start = nullptr;
+  int* d_cell_end = nullptr;
+  int* d_cell_indices = nullptr;
+  size_t d_part_cap = 0, d_cell_cap = 0, d_idx_cap = 0;
+  bhs::optix_debris::GpuDebrisSim* d_gpu_sim = nullptr;
+#ifdef BHS_HAVE_OPTIX
+  bhs::optix_debris::OptixDebrisRT* d_rt = nullptr;
+#endif
+  bool d_rt_ready = false;
+  bhs::optix_debris::GpuDebrisSim& gpu_sim() {
+    if (!d_gpu_sim) d_gpu_sim = new bhs::optix_debris::GpuDebrisSim();
+    return *d_gpu_sim;
+  }
+#ifdef BHS_HAVE_OPTIX
+  bhs::optix_debris::OptixDebrisRT& optix_rt() {
+    if (!d_rt) d_rt = new bhs::optix_debris::OptixDebrisRT();
+    return *d_rt;
+  }
+#endif
 } S;
 
 uint16_t f2h(float f) { return __half_as_ushort(__float2half(f)); }
@@ -1388,6 +1766,59 @@ void ensure_lp(const Params& p, KP& k) {
   k.lp_lscale = (p.lp_refl > 0.0 && S.lp_rgeo > 0.0) ? std::log10(p.lp_refl / S.lp_rgeo) : 0.0;  // reflection fraction asked / the geometric one
 }
 
+__global__ void wh_lut_kernel(KP p, float2* out, int n) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const float alpha = 3.1415926535897932f * (i + 0.5f) / float(n);
+  float sa, ca;
+  sincosf(alpha, &sa, &ca);
+  int sd = 0; float psi = 0.f;
+  wh_trace_exact(p, ca, sa, sd, psi);
+  out[i] = make_float2(psi, float(sd));
+}
+
+__global__ void wh_lut_certify(const float2* in, float2* out, int n) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  float2 v = in[i];
+  if (i == 0 || i == n - 1) { v.y = 0.f; out[i] = v; return; }
+  const float2 a = in[i - 1], b = in[i + 1];
+  const float d2 = fabsf(b.x - 2.f * v.x + a.x);
+  const float d1 = fabsf(b.x - a.x);
+  // Guarantee 8-bit-weight hardware linear interpolation error < 5e-5 rad (and no side boundary crossing).
+  if (a.y != v.y || b.y != v.y || d2 > 2e-4f || d1 > 0.02f) v.y = 0.f;
+  out[i] = v;
+}
+
+static void ensure_wh_lut(KP& k) {
+  if (!k.wh) return;
+  constexpr int N = 4096;
+  const double abs_lc = std::abs(k.wh_lc);
+  const bool stale = !S.wh_lut_tex || S.wh_k_ellis != k.wh_ellis || S.wh_k_rho != k.wh_rho || S.wh_k_a != k.wh_a ||
+                     S.wh_k_M != k.wh_M || S.wh_k_lc != abs_lc || S.wh_k_lmax != k.wh_lmax;
+  if (stale) {
+    if (!S.wh_lut_arr) {
+      const cudaChannelFormatDesc cd = cudaCreateChannelDesc<float2>();
+      CK(cudaMallocArray(&S.wh_lut_arr, &cd, N, 1));
+      CK(cudaMalloc(&S.wh_lut_dev, N * sizeof(float2)));
+      CK(cudaMalloc(&S.wh_lut_cert, N * sizeof(float2)));
+      cudaResourceDesc rd{}; rd.resType = cudaResourceTypeArray; rd.res.array.array = S.wh_lut_arr;
+      cudaTextureDesc td{}; td.normalizedCoords = 1; td.filterMode = cudaFilterModeLinear;
+      td.readMode = cudaReadModeElementType; td.addressMode[0] = cudaAddressModeClamp;
+      CK(cudaCreateTextureObject(&S.wh_lut_tex, &rd, &td, nullptr));
+    }
+    KP kp_pos = k;
+    kp_pos.wh_lc = abs_lc;
+    kp_pos.f.wh_lc = float(abs_lc);
+    wh_lut_kernel<<<(N + 127) / 128, 128>>>(kp_pos, S.wh_lut_dev, N);
+    wh_lut_certify<<<(N + 127) / 128, 128>>>(S.wh_lut_dev, S.wh_lut_cert, N);
+    CK(cudaMemcpyToArray(S.wh_lut_arr, 0, 0, S.wh_lut_cert, N * sizeof(float2), cudaMemcpyDeviceToDevice));
+    S.wh_k_ellis = k.wh_ellis; S.wh_k_rho = k.wh_rho; S.wh_k_a = k.wh_a;
+    S.wh_k_M = k.wh_M; S.wh_k_lc = abs_lc; S.wh_k_lmax = k.wh_lmax;
+  }
+  k.wh_lut = S.wh_lut_tex;
+}
+
 KP make_kp(const Params& p) {
   KP k{};
   static bool lut_scale_set = false;
@@ -1412,7 +1843,7 @@ KP make_kp(const Params& p) {
   k.phi_atol = p.phi_atol; k.l_min = p.l_min >= 0 ? p.l_min : 1e-4;
   k.tol = p.tol; k.r_far = p.r_far; k.integ = p.integ;
   // O1: the tail must start outside every emitter (10x margin; the torus model itself stops sampling at 4 rmax)
-  k.r_tail = p.r_tail > 0 ? std::max({p.r_tail, 10.0 * p.rout, 40.0 * p.torus_rmax, 10.0 * p.riaf_rout, 10.0 * p.grmhd_rcap, p.model == 4 ? 10.0 * p.sph_rout : 0.0, p.model == 5 ? 10.0 * p.cone_rout : 0.0}) : 0.0; k.tpeak = p.tpeak;
+  k.r_tail = p.r_tail > 0 ? std::max({p.r_tail, 10.0 * p.rout, 40.0 * p.torus_rmax, 10.0 * p.riaf_rout, 10.0 * p.grmhd_rcap, p.model == 4 ? 10.0 * p.sph_rout : 0.0, p.model == 6 ? 10.0 * S.d_rmax : 0.0, p.model == 5 ? 10.0 * p.cone_rout : 0.0}) : 0.0; k.tpeak = p.tpeak;
   auto f = [&](double x) { return std::pow(x, -3.0) * (1.0 - std::sqrt(k.rin / x)); };
   k.fnorm = f(49.0 / 36.0 * k.rin);
   k.lut = S.lut; k.sky = S.sky; k.sky2 = p.sky2_off ? 0 : S.sky2;
@@ -1425,7 +1856,7 @@ KP make_kp(const Params& p) {
     turb::Spot sp; sp.r = p.spot_r; sp.phi0 = p.spot_phi_deg * M_PI / 180.0; sp.amp = p.spot_amp; sp.fl_t = p.flare_t; sp.fl_w = p.flare_w; sp.fl_boost = p.flare_boost;
     k.spot_ph = std::fmod(turb::spot_phase(sp, p.a, p.disk_time), 2.0 * M_PI); k.spot_amp = p.spot_amp; k.spot_om = turb::omega(p.spot_r, p.a);
     k.fl_t = p.flare_t; k.fl_w = p.flare_w; k.fl_boost = p.flare_boost; k.slow = p.slowlight;
-    k.arm_amp = p.arm_amp; k.arm_m = p.arm_m; k.arm_cot = 1.0 / std::tan(p.arm_pitch_deg * M_PI / 180.0); k.arm_om = turb::omega(p.arm_rpat, p.a); k.ring_amp = p.ring_amp; k.ring_freq = p.ring_freq; k.ring_gap = p.ring_gap; k.hv_amp = p.hv_amp; k.hv_scale = p.hv_scale;
+    k.arm_amp = p.arm_amp; k.arm_m = p.arm_m; k.arm_cot = 1.0 / std::tan(p.arm_pitch_deg * M_PI / 180.0); k.arm_om = turb::omega(p.arm_rpat, p.a); k.ring_amp = p.ring_amp; k.ring_freq = p.ring_freq; k.ring_gap = p.ring_gap; k.hv_amp = p.hv_amp; k.hv_scale = p.hv_scale; k.disk_filaments = p.disk_filaments;
     k.q2 = p.charge * p.charge; k.lam = p.lambda; k.tex_amp = p.tex_amp; k.tex_fr = p.tex_fr; k.tex_fphi = p.tex_fphi; k.tex_oct = p.tex_oct;
     k.spot_r = p.spot_r; k.spot_size = p.spot_size; k.turb_amp = p.turb; k.turb_scale = p.turb_scale; k.disk_time = p.disk_time;
   }
@@ -1435,6 +1866,13 @@ KP make_kp(const Params& p) {
   { const double th = p.cone_theta_deg * M_PI / 180.0; k.c_th = th; k.c_mu = std::cos(th); k.c_w = p.cone_w; k.c_wmu = p.cone_w * std::sin(th); k.c_alpha = p.cone_alpha; k.c_rout = p.cone_rout; k.c_lo = p.cone_lo; k.c_hi = p.cone_hi; }
   k.s_rin = p.sph_rin > 0 ? p.sph_rin : p.sph_narayan ? 2.0 : 1.0 + std::sqrt(std::max(0.0, 1.0 - p.a * p.a));
   k.ne0 = p.ne0; k.pbeta = p.plasma_beta; k.ti_te = p.ti_te; k.th_e_max = p.theta_e_max; k.t_step = p.torus_step; k.t_gamma = p.torus_gamma; k.t_rin = p.torus_rin;
+  if ((p.model == 6 || (p.model == 0 && p.debris_overlay)) && S.d_loaded) {
+    for (int i = 0; i < 2; ++i) k.d_tex[i] = S.d_tex[i];
+    k.d_nr = S.d_nr; k.d_nth = S.d_nth; k.d_nph = S.d_nph;
+    k.d_l0 = std::log(S.d_rmin); k.d_dl = std::log(S.d_rmax / S.d_rmin); k.d_mumax = S.d_mumax; k.d_gain = p.debris_gain;
+    k.d_gridless = S.d_gridless; k.d_overlay = (p.model == 0 && p.debris_overlay) ? 1 : 0; k.d_part_pos = S.d_part_pos; k.d_part_vel = S.d_part_vel;
+    k.d_cell_start = S.d_cell_start; k.d_cell_end = S.d_cell_end; k.d_cell_indices = S.d_cell_indices;
+  }
   if (p.model == 1) {
     torus::Torus tt;
     if (torus::make(p.a, p.torus_rin, p.torus_rmax, p.torus_gamma, tt)) { k.t_ell = tt.ell; k.t_utin = tt.ut_in; k.t_hmax = tt.h_max; }
@@ -1452,7 +1890,7 @@ KP make_kp(const Params& p) {
     for (int i = 0; i < 3; ++i) k.g_tex2[i] = S.grm_tex2[i];
     k.g_theta_lut = p.theta_lut ? S.grm_theta_tex : 0;
     k.g_rho_unit = p.munit / (k.mcm * k.mcm * k.mcm); k.g_b_unit = synch::kC * std::sqrt(4.0 * M_PI * k.g_rho_unit);
-    k.g_step = p.grmhd_step; k.el_model = p.electrons; k.g_rhigh = p.rhigh; k.g_ce = p.th_e_ratio; k.g_rcap = p.grmhd_rcap; k.g_scut = p.grmhd_sigma_cut;
+    k.g_step = p.grmhd_step; k.el_model = p.electrons; k.g_rhigh = p.rhigh; k.g_ce = p.th_e_ratio; k.g_rcap = p.grmhd_rcap; k.g_scut = p.grmhd_sigma_cut; k.grmhd_optical = p.grmhd_optical ? 1 : 0;
   }
   k.vol = p.hr > 0.0 || p.model >= 1; k.v_hr = p.hr; k.v_flare = p.flare; k.v_tau = p.tau; k.v_sub = std::max(1, p.vol_sub);
   for (int i = 0; i < 3; ++i) { k.fwd[i] = p.fwd[i]; k.right[i] = p.right[i]; k.up[i] = p.up[i]; }
@@ -1467,7 +1905,9 @@ KP make_kp(const Params& p) {
     ensure_lp(p, k);
   }
   k.accum = S.accum;
-  k.f = PF{float(k.a), float(k.arm_amp), float(k.arm_cot), float(k.arm_om), float(k.beaming), float(k.c_alpha), float(k.c_mu), float(k.c_rout), float(k.c_th), float(k.c_w), float(k.c_wmu), float(k.disk_time), float(k.edge_soft), float(k.exposure), float(k.fl_boost), float(k.fl_t), float(k.fl_w), float(k.fnorm), float(k.g_b_unit), float(k.g_ce), float(k.g_dx1), float(k.g_hslope), float(k.g_ms), float(k.g_palpha), float(k.g_pnorm), float(k.g_pxt), float(k.g_rcap), float(k.g_rhigh), float(k.g_scut), float(k.g_startx1), float(k.g_step), float(k.g_tau), float(k.hv_amp), float(k.hv_scale), float(k.mcm), float(k.nt_rin), float(k.nt_rout), float(k.nu_obs), float(k.phi), float(k.r_hr), float(k.r_pn), float(k.r_pt), float(k.r_rout), float(k.r_xi), float(k.rin), float(k.ring_amp), float(k.ring_freq), float(k.ring_gap), float(k.rout), float(k.s_alpha), float(k.s_rin), float(k.s_rout), float(k.spot_amp), float(k.spot_om), float(k.spot_ph), float(k.spot_r), float(k.spot_size), float(k.t_ell), float(k.t_rmax), float(k.t_step), float(k.t_utin), float(k.th_e_max), float(k.the_min), float(k.ti_te), float(k.tpeak), float(k.turb_amp), float(k.turb_scale), float(k.v_flare), float(k.v_hr), float(k.v_tau), float(k.wh_M), float(k.wh_a), float(k.wh_lc), float(k.wh_lmax), float(k.wh_rho)};
+  k.wavefront = p.wavefront ? 1 : 0;
+  k.f = PF{float(k.a), float(k.arm_amp), float(k.arm_cot), float(k.arm_om), float(k.beaming), float(k.c_alpha), float(k.c_mu), float(k.c_rout), float(k.c_th), float(k.c_w), float(k.c_wmu), float(k.disk_filaments), float(k.disk_time), float(k.edge_soft), float(k.exposure), float(k.fl_boost), float(k.fl_t), float(k.fl_w), float(k.fnorm), float(k.g_b_unit), float(k.g_ce), float(k.g_dx1), float(k.g_hslope), float(k.g_ms), float(k.g_palpha), float(k.g_pnorm), float(k.g_pxt), float(k.g_rcap), float(k.g_rho_unit), float(k.g_rhigh), float(k.g_scut), float(k.g_startx1), float(k.g_step), float(k.g_tau), float(k.g_te_c), float(k.hv_amp), float(k.hv_scale), float(k.mcm), float(k.nt_rin), float(k.nt_rout), float(k.nu_obs), float(k.phi), float(k.r_hr), float(k.r_pn), float(k.r_pt), float(k.r_rout), float(k.r_xi), float(k.rin), float(k.ring_amp), float(k.ring_freq), float(k.ring_gap), float(k.rout), float(k.s_alpha), float(k.s_rin), float(k.s_rout), float(k.spot_amp), float(k.spot_om), float(k.spot_ph), float(k.spot_r), float(k.spot_size), float(k.t_ell), float(k.t_rmax), float(k.t_step), float(k.t_utin), float(k.th_e_max), float(k.the_min), float(k.ti_te), float(k.tpeak), float(k.turb_amp), float(k.turb_scale), float(k.v_flare), float(k.v_hr), float(k.v_tau), float(k.wh_M), float(k.wh_a), float(k.wh_lc), float(k.wh_lmax), float(k.wh_rho)};
+  if (p.prec != Precision::Double) ensure_wh_lut(k);
   return k;
 }
 
@@ -1549,6 +1989,7 @@ bool init(const std::string& sky_path, std::string& err) {
 }
 
 bool has_sky() { return S.has_sky; }
+bool supported(const Params&, std::string&) { return true; }
 bool load_sky2(const std::string& path, std::string& err) { return build_sky(path, S.mm2, S.sky2, err); }
 bool denoise_available() { return denoise::compiled(); }
 const char* denoise_version() { return denoise::version(); }
@@ -1576,6 +2017,81 @@ void download_hdr(std::vector<float>& rgba) {
   rgba.resize(size_t(S.w) * S.h * 4);
   CK(cudaMemcpy(rgba.data(), S.hdr_last ? S.hdr_last : S.hdr, rgba.size() * sizeof(float), cudaMemcpyDeviceToHost));
 }
+void ensure_stokes() {
+  const size_t n = size_t(S.cw) * S.ch;
+  if (n <= S.stokes_cap && S.stokes && S.stokes_avg) return;
+  if (S.stokes) { CK(cudaFree(S.stokes)); S.stokes = nullptr; }
+  if (S.stokes_avg) { CK(cudaFree(S.stokes_avg)); S.stokes_avg = nullptr; }
+  CK(cudaMalloc(&S.stokes, n * sizeof(float4)));
+  CK(cudaMemset(S.stokes, 0, n * sizeof(float4)));
+  CK(cudaMalloc(&S.stokes_avg, n * sizeof(float4)));
+  CK(cudaMemset(S.stokes_avg, 0, n * sizeof(float4)));
+  S.stokes_cap = n;
+}
+void download_stokes(std::vector<float>& iquv) {
+  const size_t n4 = size_t(S.w) * S.h * 4;
+  iquv.resize(n4);
+  if (S.stokes_avg) CK(cudaMemcpy(iquv.data(), S.stokes_avg, n4 * sizeof(float), cudaMemcpyDeviceToHost));
+  else std::fill(iquv.begin(), iquv.end(), 0.f);
+}
+bool download_evpa_grid(int gx, int gy, std::vector<float>& iquv_grid, PolSummary& out) {
+  out = PolSummary{};
+  if (!S.stokes_avg || S.w <= 0 || S.h <= 0 || gx <= 0 || gy <= 0) {
+    iquv_grid.clear();
+    return false;
+  }
+  const size_t ng = size_t(gx) * gy;
+  if (ng > S.evpa_cap || !S.evpa_grid) {
+    if (S.evpa_grid) CK(cudaFree(S.evpa_grid));
+    CK(cudaMalloc(&S.evpa_grid, ng * sizeof(float4)));
+    S.evpa_cap = ng;
+  }
+  k_evpa_grid<<<dim3((gx + 15) / 16, (gy + 15) / 16), dim3(16, 16)>>>(S.stokes_avg, S.w, S.h, S.evpa_grid, gx, gy);
+  CK(cudaGetLastError());
+  iquv_grid.resize(ng * 4);
+  CK(cudaMemcpy(iquv_grid.data(), S.evpa_grid, ng * sizeof(float4), cudaMemcpyDeviceToHost));
+
+  double sum_I = 0.0, sum_Q = 0.0, sum_U = 0.0, sum_V = 0.0, sum_P = 0.0, i_max = 0.0;
+  double sum_xI = 0.0, sum_yI = 0.0;
+  for (int y = 0; y < gy; ++y) {
+    for (int x = 0; x < gx; ++x) {
+      const float* st = &iquv_grid[(size_t(y) * gx + x) * 4];
+      const double I = std::max(0.0, double(st[0]));
+      const double Q = double(st[1]), U = double(st[2]), V = double(st[3]);
+      sum_I += I; sum_Q += Q; sum_U += U; sum_V += V;
+      sum_P += std::hypot(Q, U);
+      i_max = std::max(i_max, I);
+      sum_xI += (x + 0.5) * I;
+      sum_yI += (y + 0.5) * I;
+    }
+  }
+  if (!(sum_I > 0.0) || !(i_max > 0.0)) return false;
+  const double cx = sum_xI / sum_I, cy = sum_yI / sum_I;
+  double b2_re = 0.0, b2_im = 0.0, mask_I = 0.0;
+  for (int y = 0; y < gy; ++y) {
+    for (int x = 0; x < gx; ++x) {
+      const float* st = &iquv_grid[(size_t(y) * gx + x) * 4];
+      const double I = double(st[0]);
+      if (I <= 0.01 * i_max) continue;
+      const double dx = -(x + 0.5 - cx);
+      const double dy = -(y + 0.5 - cy);
+      const double two_phi = 2.0 * std::atan2(dx, dy);
+      const double c2 = std::cos(two_phi), s2 = std::sin(two_phi);
+      b2_re += double(st[1]) * c2 + double(st[2]) * s2;
+      b2_im += double(st[2]) * c2 - double(st[1]) * s2;
+      mask_I += I;
+    }
+  }
+  out.i_max = i_max;
+  out.m_net = std::hypot(sum_Q, sum_U) / sum_I;
+  out.m_avg = sum_P / sum_I;
+  out.v_net = sum_V / sum_I;
+  if (mask_I > 0.0) {
+    out.beta2_abs = std::hypot(b2_re, b2_im) / mask_I;
+    out.beta2_arg_deg = std::atan2(b2_im, b2_re) * 180.0 / M_PI;
+  }
+  return true;
+}
 
 void set_size(int w, int h) {
   auto dims = [&] {
@@ -1585,7 +2101,7 @@ void set_size(int w, int h) {
     S.glw = std::max(1, (w + 1) / 2); S.glh = std::max(1, (h + 1) / 2);
   };
   if (S.accum && w <= S.cw && h <= S.ch) { dims(); return; }  // fits in the capacity: no reallocation (variable-scale rendering)
-  if (S.out) { CK(cudaFree(S.out)); CK(cudaFree(S.out16)); CK(cudaFree(S.accum)); CK(cudaFree(S.hdr)); CK(cudaFree(S.tmp)); CK(cudaFree(S.g0)); CK(cudaFree(S.g1)); CK(cudaFree(S.hdr2)); CK(cudaFree(S.alb)); CK(cudaFree(S.alb_avg)); for (auto* l : S.lv) CK(cudaFree(l)); }
+  if (S.out) { CK(cudaFree(S.out)); CK(cudaFree(S.out16)); CK(cudaFree(S.accum)); CK(cudaFree(S.hdr)); CK(cudaFree(S.tmp)); CK(cudaFree(S.g0)); CK(cudaFree(S.g1)); CK(cudaFree(S.hdr2)); CK(cudaFree(S.alb)); CK(cudaFree(S.alb_avg)); if (S.adapt_aux) { CK(cudaFree(S.adapt_aux)); S.adapt_aux = nullptr; } for (auto* l : S.lv) CK(cudaFree(l)); }
   S.cw = std::max(w, S.cw); S.ch = std::max(h, S.ch);
   const size_t n = size_t(S.cw) * S.ch;
   CK(cudaMalloc(&S.out, n * sizeof(uchar4)));
@@ -1594,6 +2110,8 @@ void set_size(int w, int h) {
   CK(cudaMemset(S.out16, 0, n * sizeof(ushort4)));
   CK(cudaMalloc(&S.accum, n * sizeof(float4)));
   CK(cudaMemset(S.accum, 0, n * sizeof(float4)));
+  CK(cudaMalloc(&S.adapt_aux, n * sizeof(uint32_t)));
+  CK(cudaMemset(S.adapt_aux, 0, n * sizeof(uint32_t)));
   CK(cudaMalloc(&S.hdr, n * sizeof(float4)));
   CK(cudaMalloc(&S.hdr2, n * sizeof(float4)));
   CK(cudaMalloc(&S.alb, n * sizeof(float4)));
@@ -1617,6 +2135,8 @@ void set_size(int w, int h) {
 void accum_reset() {
   if (S.accum) CK(cudaMemset(S.accum, 0, size_t(S.w) * S.h * sizeof(float4)));
   if (S.alb) CK(cudaMemset(S.alb, 0, size_t(S.w) * S.h * sizeof(float4)));
+  if (S.adapt_aux) CK(cudaMemset(S.adapt_aux, 0, size_t(S.w) * S.h * sizeof(uint32_t)));
+  if (S.stokes) CK(cudaMemset(S.stokes, 0, size_t(S.w) * S.h * sizeof(float4)));
   S.samples = 0;
 }
 int accum_count() { return S.samples; }
@@ -1635,33 +2155,89 @@ static void launch_prec(const KP& kp0, bool vol, int blocks) {
   if (!vol) { if (kp.wh) kernel<PREC, -1, kMetricWormhole><<<blocks, 128>>>(kp); else kernel<PREC, -1><<<blocks, 128>>>(kp); return; }
   switch (kp.model) {
     case 1: kernel<PREC, 1><<<blocks, 128>>>(kp); break;
-    case 2: kernel<PREC, 2><<<blocks, 128>>>(kp); break;
+    case 2:
+      if (kp.polarized) kernel<PREC, 2, kMetricKerrFamily, true><<<blocks, 128>>>(kp);
+      else kernel<PREC, 2><<<blocks, 128>>>(kp);
+      break;
     case 3: kernel<PREC, 3><<<blocks, 128>>>(kp); break;
     case 4: kernel<PREC, 4><<<blocks, 128>>>(kp); break;
     case 5: kernel<PREC, 5><<<blocks, 128>>>(kp); break;
+    case 6: kernel<PREC, 6><<<blocks, 128>>>(kp); break;
     default: kernel<PREC, 0><<<blocks, 128>>>(kp); break;
   }
 }
 static void launch_kernel(const KP& kp, int blocks) {
   const bool vol = kp.vol && !kp.nodisk && kp.rout > 0.0;
+  if (kp.wavefront && !vol && !kp.wh && kp.edge_soft == 0.0 && kp.edge_noise == 0.0) {
+    KP kw = kp;
+    { void* g = nullptr; CK(cudaGetSymbolAddress(&g, g_zamo)); kw.zamo = static_cast<const bk::ZamoC*>(g); }
+    zamo_kernel<<<1, 1>>>(kw);
+    wf::launch(kw, S.wf_buf, blocks);
+    return;
+  }
   if (kp.prec == 0) launch_prec<0>(kp, vol, blocks);
   else if (kp.prec == 1) launch_prec<1>(kp, vol, blocks);
-  else launch_prec<2>(kp, vol, blocks);
+  else if (kp.prec == 2) launch_prec<2>(kp, vol, blocks);
+  else if (kp.prec == 3) launch_prec<3>(kp, vol, blocks);
+  else launch_prec<4>(kp, vol, blocks);
 }
 
-float accum_sample(const Params& p, int k, Stats* stats) {
+static float accum_sample_impl(const Params& p, int k, Stats* stats, const int* active_quads, int n_active_quads) {
   set_size(p.w, p.h);
   KP kp = make_kp(p);
   kp.sample_k = k + p.sample_offset;
   kp.alb = p.denoise && p.denoise_albedo ? S.alb : nullptr;
   kp.stats = nullptr;
+  kp.active_quads = active_quads;
+  kp.n_active_quads = n_active_quads;
+  kp.adapt_aux = (k == 0 && p.adaptive) ? S.adapt_aux : nullptr;
+  kp.polarized = (p.polarized && p.model == 2) ? 1 : 0;
+  if (kp.polarized) {
+    ensure_stokes();
+    kp.stokes = S.stokes;
+  } else {
+    kp.stokes = nullptr;
+  }
   if (stats) {
     CK(cudaMemset(S.stats, 0, 8 * sizeof(unsigned long long)));
     kp.stats = S.stats;
   }
   const int tilesx = (p.w + 15) / 16, tilesy = (p.h + 7) / 8;
+  const int blocks = active_quads ? (n_active_quads + 31) / 32 : tilesx * tilesy;
   CK(cudaEventRecord(S.e0));
-  launch_kernel(kp, tilesx * tilesy);
+  if (blocks > 0) {
+#ifdef BHS_HAVE_OPTIX
+    if (p.model == 6 && p.debris_gridless && p.debris_rt && S.d_rt_ready && !p.nodisk) {
+      bhs::optix_debris::DebrisRenderConfig cfg;
+      cfg.w = p.w; cfg.h = p.h;
+      cfg.active_quads = active_quads; cfg.n_active_quads = n_active_quads;
+      cfg.sample_k = kp.sample_k; cfg.seed = kp.seed;
+      cfg.a = kp.a; cfg.dist = kp.dist; cfg.theta = kp.theta; cfg.phi = kp.phi;
+      cfg.tan_half = kp.tan_half; cfg.aspect = kp.aspect;
+      cfg.tol = kp.tol; cfg.phi_atol = kp.phi_atol; cfg.l_min = kp.l_min;
+      cfg.r_far = kp.r_far; cfg.r_tail = kp.r_tail;
+      cfg.max_steps = kp.max_steps; cfg.prec = kp.prec; cfg.nodoppler = kp.nodoppler;
+      cfg.bx = kp.bx; cfg.by = kp.by; cfg.bz = kp.bz;
+      for (int i = 0; i < 3; ++i) { cfg.fwd[i] = kp.fwd[i]; cfg.right[i] = kp.right[i]; cfg.up[i] = kp.up[i]; }
+      cfg.d_rmin = S.d_rmin; cfg.d_rmax = S.d_rmax; cfg.d_mumax = S.d_mumax; cfg.d_gain = kp.d_gain;
+      cfg.s_lo = kp.s_lo; cfg.s_hi = kp.s_hi;
+      cfg.use_sky = kp.use_sky; cfg.sky_raw = kp.sky_raw; cfg.ldr = kp.ldr;
+      cfg.sky_exposure = kp.sky_exposure; cfg.clamp_lum = kp.clamp_lum;
+      cfg.sky = kp.sky; cfg.accum = kp.accum; cfg.alb = kp.alb; cfg.stats = kp.stats;
+      std::string rt_err;
+      auto& sim = S.gpu_sim();
+      const float4* pos_ptr = sim.count ? sim.d_pos_inv2 : S.d_part_pos;
+      const float4* vel_ptr = sim.count ? sim.d_ucov : S.d_part_vel;
+      if (!S.optix_rt().render(cfg, pos_ptr, vel_ptr, rt_err)) {
+        std::fprintf(stderr, "OptixDebrisRT render error: %s\n", rt_err.c_str());
+        std::exit(2);
+      }
+    } else
+#endif
+    {
+      launch_kernel(kp, blocks);
+    }
+  }
   CK(cudaEventRecord(S.e1));
   CK(cudaEventSynchronize(S.e1));
   CK(cudaGetLastError());
@@ -1681,12 +2257,24 @@ float accum_sample(const Params& p, int k, Stats* stats) {
   return ms;
 }
 
+float accum_sample(const Params& p, int k, Stats* stats) {
+  return accum_sample_impl(p, k, stats, nullptr, 0);
+}
+
 // average of the samples -> bloom (Gaussian pyramid) -> tone mapping -> RGBA8
 float resolve(const Params& p) {
   set_size(p.w, p.h);
   const int w = S.w, h = S.h, n = w * h;
   CK(cudaEventRecord(S.e0));
   k_avg<<<(n + 255) / 256, 256>>>(S.accum, S.hdr, n, 1.f / float(std::max(1, S.samples)));
+  if (p.polarized && p.model == 2 && S.stokes) {
+    ensure_stokes();
+    k_avg4<<<(n + 255) / 256, 256>>>(S.stokes, S.stokes_avg, n, 1.f / float(std::max(1, S.samples)));
+    if (p.pol_view > 0) {
+      const float nu_obs = float(p.nu_ghz * 1e9);
+      k_pol_view<<<(n + 255) / 256, 256>>>(S.stokes_avg, S.hdr, n, p.pol_view, nu_obs, float(p.tb_lo), float(p.tb_hi));
+    }
+  }
   CK(cudaEventRecord(S.e1));
   const float4* hsrc = S.hdr;
   float dn_ms = 0;
@@ -1743,11 +2331,87 @@ float resolve(const Params& p) {
   return a + b + c;
 }
 
+__global__ void k_adaptive_quad_mask(float4* accum, float4* alb, float4* stokes, const uint32_t* adapt_aux, int w, int h, int base_spp, int total_spp, float thr, int* active_quads, int* d_cnt) {
+  const int qx_n = (w + 1) / 2, qy_n = (h + 1) / 2;
+  const int qidx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int n_quads = qx_n * qy_n;
+  bool active = false;
+  if (qidx < n_quads) {
+    const int qx = qidx % qx_n, qy = qidx / qx_n;
+    const float inv = 1.f / float(base_spp);
+    float mn_r = 1e30f, mx_r = -1e30f, mn_g = 1e30f, mx_g = -1e30f, mn_b = 1e30f, mx_b = -1e30f;
+    uint32_t first_topo = 0;
+    bool have_topo = false, topo_diff = false;
+    int mn_steps = 0x7fffffff, mx_steps = 0;
+    for (int dy = -1; dy <= 2; ++dy) {
+      for (int dx = -1; dx <= 2; ++dx) {
+        const int x = min(max(2 * qx + dx, 0), w - 1);
+        const int y = min(max(2 * qy + dy, 0), h - 1);
+        const size_t idx = size_t(y) * w + x;
+        const float4 c = accum[idx];
+        auto tm = [&](float v) { const float s = fmaxf(0.f, v * inv); return s / (1.f + s); };
+        const float r = tm(c.x), g = tm(c.y), b = tm(c.z);
+        mn_r = fminf(mn_r, r); mx_r = fmaxf(mx_r, r);
+        mn_g = fminf(mn_g, g); mx_g = fmaxf(mx_g, g);
+        mn_b = fminf(mn_b, b); mx_b = fmaxf(mx_b, b);
+        if (adapt_aux) {
+          const uint32_t aux = adapt_aux[idx];
+          const uint32_t topo = aux >> 27;
+          const int st = int(aux & 0xFFFFFFu);
+          if (!have_topo) { first_topo = topo; have_topo = true; }
+          else if (topo != first_topo) topo_diff = true;
+          mn_steps = min(mn_steps, st);
+          mx_steps = max(mx_steps, st);
+        }
+      }
+    }
+    const float diff = fmaxf(mx_r - mn_r, fmaxf(mx_g - mn_g, mx_b - mn_b));
+    const bool step_jump = adapt_aux && (mx_steps - mn_steps > max(12, mn_steps / 3));
+    if (diff > thr || topo_diff || step_jump) {
+      active = true;
+    } else {
+      const float scale = float(total_spp) / float(base_spp);
+      for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+          const int x = 2 * qx + dx, y = 2 * qy + dy;
+          if (x < w && y < h) {
+            float4& a = accum[size_t(y) * w + x];
+            a.x *= scale; a.y *= scale; a.z *= scale;
+            if (alb) { float4& al = alb[size_t(y) * w + x]; al.x *= scale; al.y *= scale; al.z *= scale; }
+            if (stokes) { float4& st = stokes[size_t(y) * w + x]; st.x *= scale; st.y *= scale; st.z *= scale; st.w *= scale; }
+          }
+        }
+      }
+    }
+  }
+  wf::warp_push(active, qidx, active_quads, d_cnt);
+}
+
 float render(const Params& p, Stats* stats) {
   set_size(p.w, p.h);
   accum_reset();
+  const int spp = std::max(1, p.samples);
   float ms = 0;
-  for (int k = 0; k < std::max(1, p.samples); ++k) ms += accum_sample(p, k, k == 0 ? stats : nullptr);
+  if (p.adaptive && spp > 4) {
+    const int base_spp = 4;
+    for (int k = 0; k < base_spp; ++k) ms += accum_sample_impl(p, k, k == 0 ? stats : nullptr, nullptr, 0);
+    const int n_quads = ((p.w + 1) / 2) * ((p.h + 1) / 2);
+    if (n_quads > S.adapt_cap) {
+      if (S.adapt_quads) cudaFree(S.adapt_quads);
+      CK(cudaMalloc(&S.adapt_quads, n_quads * sizeof(int)));
+      if (!S.adapt_cnt) CK(cudaMalloc(&S.adapt_cnt, sizeof(int)));
+      if (!S.adapt_hcnt) CK(cudaMallocHost(&S.adapt_hcnt, sizeof(int)));
+      S.adapt_cap = n_quads;
+    }
+    CK(cudaMemset(S.adapt_cnt, 0, sizeof(int)));
+    k_adaptive_quad_mask<<<(n_quads + 127) / 128, 128>>>(S.accum, p.denoise && p.denoise_albedo ? S.alb : nullptr, (p.polarized && p.model == 2) ? S.stokes : nullptr, S.adapt_aux, p.w, p.h, base_spp, spp, float(p.adaptive_tol), S.adapt_quads, S.adapt_cnt);
+    CK(cudaMemcpy(S.adapt_hcnt, S.adapt_cnt, sizeof(int), cudaMemcpyDeviceToHost));
+    const int n_active = *S.adapt_hcnt;
+    for (int k = base_spp; k < spp; ++k) ms += accum_sample_impl(p, k, nullptr, S.adapt_quads, n_active);
+    ms += resolve(p);
+    return ms;
+  }
+  for (int k = 0; k < spp; ++k) ms += accum_sample(p, k, k == 0 ? stats : nullptr);
   ms += resolve(p);
   return ms;
 }
@@ -2009,6 +2673,21 @@ void grmhd_prefetch(const std::string& path) {
   }
   S.pf_fut = std::async(std::launch::async, [path, half]() { if (!grmhd::load_bgm(path, S.pf_field, S.pf_err)) return false; grm_pack(S.pf_field, half, S.pf_stage); return true; });
 }
+// O5c: a jump of two snapshots (rates above ~25 dumps/s): the snapshot that the last frame prefetched into the spare set becomes the FIRST one (a rotation,
+// no parse and no upload on the render thread). Returns false if `path` is not the prefetched one (the caller then takes the normal load).
+bool grmhd_adopt_prefetch(const std::string& path) {
+  if (!S.grm_loaded || !S.pf_valid || S.pf_path != path || !S.pf_async || std::getenv("BHS_NO_ADOPT")) return false;
+  S.pf_valid = false; S.pf_async = false;
+  if (!S.pf_fut.get()) return false;
+  const auto& h = S.pf_field.h;
+  if (h.n1 != S.grm_h.n1 || h.n2 != S.grm_h.n2 || h.n3 != S.grm_h.n3 || h.startx1 != S.grm_h.startx1) return false;
+  CK(cudaEventSynchronize(S.grm_ev));
+  for (int t = 0; t < 3; ++t) { std::swap(S.grm_arr[t], S.grm_arr3[t]); std::swap(S.grm_tex[t], S.grm_tex3[t]); }
+  CK(cudaEventRecord(S.grm_free_ev, 0));  // the spare is now the old first set: frames that read it must finish before the next copy into it
+  S.pf_field = grmhd::Field{};
+  S.grm_next = false; S.grm_tau = -1.0;  // the second snapshot belonged to the old first
+  return true;
+}
 // the second snapshot becomes the first (no upload): playing forward costs one load per snapshot
 void grmhd_advance() {
   if (!S.grm_next) return;
@@ -2052,6 +2731,195 @@ bool grmhd_load(const std::string& path, std::string& err) {
   return true;
 }
 bool grmhd_loaded() { return S.grm_loaded; }
+bool debris_loaded() { return S.d_loaded; }
+double debris_rmax() { return S.d_rmax; }
+bool debris_upload(const std::vector<float>& A, const std::vector<float>& B, int nr, int nth, int nph, double r_min, double r_max, double mu_max, std::string& err) {
+  const size_t N = size_t(nr) * nth * nph;
+  if (A.size() != 4 * N || B.size() != 4 * N) { err = "debris grid: wrong array size"; return false; }
+  for (int t = 0; t < 2; ++t) {
+    if (S.d_tex[t]) { cudaDestroyTextureObject(S.d_tex[t]); S.d_tex[t] = 0; }
+    if (S.d_arr[t]) { cudaFreeArray(S.d_arr[t]); S.d_arr[t] = nullptr; }
+  }
+  const cudaChannelFormatDesc cd = cudaCreateChannelDesc<float4>();
+  const cudaExtent ext = make_cudaExtent(nr, nth, nph);  // x = r (fast), y = mu, z = phi
+  for (int t = 0; t < 2; ++t) {
+    CK(cudaMalloc3DArray(&S.d_arr[t], &cd, ext));
+    cudaMemcpy3DParms mp = {};
+    mp.srcPtr = make_cudaPitchedPtr(const_cast<float*>((t == 0 ? A : B).data()), nr * sizeof(float4), nr, nth);
+    mp.dstArray = S.d_arr[t]; mp.extent = ext; mp.kind = cudaMemcpyHostToDevice;
+    CK(cudaMemcpy3D(&mp));
+    cudaResourceDesc rd = {}; rd.resType = cudaResourceTypeArray; rd.res.array.array = S.d_arr[t];
+    cudaTextureDesc td = {};
+    td.normalizedCoords = 1; td.filterMode = cudaFilterModeLinear; td.readMode = cudaReadModeElementType;
+    td.addressMode[0] = cudaAddressModeClamp; td.addressMode[1] = cudaAddressModeClamp; td.addressMode[2] = cudaAddressModeWrap;  // periodic phi
+    CK(cudaCreateTextureObject(&S.d_tex[t], &rd, &td, nullptr));
+  }
+  S.d_nr = nr; S.d_nth = nth; S.d_nph = nph; S.d_rmin = r_min; S.d_rmax = r_max; S.d_mumax = mu_max; S.d_gridless = 0; S.d_loaded = true;
+  return true;
+}
+bool debris_upload_gridless(const std::vector<float>& pos_inv2, const std::vector<float>& ucov,
+                            const std::vector<int>& cell_start, const std::vector<int>& cell_end,
+                            int nr, int nth, int nph, double r_min, double r_max, double mu_max, std::string& err) {
+  const size_t n_cells = size_t(nr) * nth * nph;
+  if (cell_start.size() != n_cells || cell_end.size() != n_cells || pos_inv2.size() != ucov.size() || (pos_inv2.size() % 4) != 0) {
+    err = "debris gridless: wrong array size";
+    return false;
+  }
+  const size_t n_entries = std::max<size_t>(1, pos_inv2.size() / 4);
+  if (n_entries > S.d_part_cap) {
+    if (S.d_part_pos) cudaFree(S.d_part_pos);
+    if (S.d_part_vel) cudaFree(S.d_part_vel);
+    CK(cudaMalloc(&S.d_part_pos, n_entries * sizeof(float4)));
+    CK(cudaMalloc(&S.d_part_vel, n_entries * sizeof(float4)));
+    S.d_part_cap = n_entries;
+  }
+  if (n_cells > S.d_cell_cap) {
+    if (S.d_cell_start) cudaFree(S.d_cell_start);
+    if (S.d_cell_end) cudaFree(S.d_cell_end);
+    CK(cudaMalloc(&S.d_cell_start, n_cells * sizeof(int)));
+    CK(cudaMalloc(&S.d_cell_end, n_cells * sizeof(int)));
+    S.d_cell_cap = n_cells;
+  }
+  if (!pos_inv2.empty()) {
+    CK(cudaMemcpy(S.d_part_pos, pos_inv2.data(), pos_inv2.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(S.d_part_vel, ucov.data(), ucov.size() * sizeof(float), cudaMemcpyHostToDevice));
+  }
+  CK(cudaMemcpy(S.d_cell_start, cell_start.data(), n_cells * sizeof(int), cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(S.d_cell_end, cell_end.data(), n_cells * sizeof(int), cudaMemcpyHostToDevice));
+  if (!pos_inv2.empty()) {
+    cudaStreamAttrValue attr{};
+    attr.accessPolicyWindow.base_ptr = S.d_part_pos;
+    attr.accessPolicyWindow.num_bytes = std::min(pos_inv2.size() * sizeof(float), size_t(32) * 1024 * 1024);
+    attr.accessPolicyWindow.hitRatio = 1.0f;
+    attr.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+    attr.accessPolicyWindow.missProp = cudaAccessPropertyStreaming;
+    cudaStreamSetAttribute(0, cudaStreamAttributeAccessPolicyWindow, &attr);
+  }
+  S.d_nr = nr; S.d_nth = nth; S.d_nph = nph; S.d_rmin = r_min; S.d_rmax = r_max; S.d_mumax = mu_max;
+  S.d_gridless = 1; S.d_rt_ready = false; S.d_loaded = true;
+  return true;
+}
+
+bool debris_rt_available() {
+#ifdef BHS_HAVE_OPTIX
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool debris_upload_gridless_compact(const std::vector<float>& pos_inv2, const std::vector<float>& ucov,
+                                    const std::vector<int>& cell_indices, const std::vector<int>& cell_start, const std::vector<int>& cell_end,
+                                    int nr, int nth, int nph, double r_min, double r_max, double mu_max, std::string& err) {
+  const size_t n_cells = size_t(nr) * nth * nph;
+  if (cell_start.size() != n_cells || cell_end.size() != n_cells || pos_inv2.size() != ucov.size() || (pos_inv2.size() % 4) != 0) {
+    err = "debris gridless compact: wrong array size";
+    return false;
+  }
+  const size_t n_entries = std::max<size_t>(1, pos_inv2.size() / 4);
+  if (n_entries > S.d_part_cap) {
+    if (S.d_part_pos) cudaFree(S.d_part_pos);
+    if (S.d_part_vel) cudaFree(S.d_part_vel);
+    CK(cudaMalloc(&S.d_part_pos, n_entries * sizeof(float4)));
+    CK(cudaMalloc(&S.d_part_vel, n_entries * sizeof(float4)));
+    S.d_part_cap = n_entries;
+  }
+  if (n_cells > S.d_cell_cap) {
+    if (S.d_cell_start) cudaFree(S.d_cell_start);
+    if (S.d_cell_end) cudaFree(S.d_cell_end);
+    CK(cudaMalloc(&S.d_cell_start, n_cells * sizeof(int)));
+    CK(cudaMalloc(&S.d_cell_end, n_cells * sizeof(int)));
+    S.d_cell_cap = n_cells;
+  }
+  const size_t n_idx = std::max<size_t>(1, cell_indices.size());
+  if (n_idx > S.d_idx_cap) {
+    if (S.d_cell_indices) cudaFree(S.d_cell_indices);
+    CK(cudaMalloc(&S.d_cell_indices, n_idx * sizeof(int)));
+    S.d_idx_cap = n_idx;
+  }
+  if (!pos_inv2.empty()) {
+    CK(cudaMemcpy(S.d_part_pos, pos_inv2.data(), pos_inv2.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(S.d_part_vel, ucov.data(), ucov.size() * sizeof(float), cudaMemcpyHostToDevice));
+  }
+  if (!cell_indices.empty()) {
+    CK(cudaMemcpy(S.d_cell_indices, cell_indices.data(), cell_indices.size() * sizeof(int), cudaMemcpyHostToDevice));
+  }
+  CK(cudaMemcpy(S.d_cell_start, cell_start.data(), n_cells * sizeof(int), cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(S.d_cell_end, cell_end.data(), n_cells * sizeof(int), cudaMemcpyHostToDevice));
+  S.d_nr = nr; S.d_nth = nth; S.d_nph = nph; S.d_rmin = r_min; S.d_rmax = r_max; S.d_mumax = mu_max;
+  S.d_gridless = 1; S.d_rt_ready = false; S.d_loaded = true;
+  return true;
+}
+
+bool debris_gpu_init_particles(const std::vector<double>& consts_packed, std::string& err) {
+  if (consts_packed.size() % 12 != 0) {
+    err = "debris_gpu_init_particles: consts_packed must be multiple of 12";
+    return false;
+  }
+  const size_t n = consts_packed.size() / 12;
+  std::vector<bhs::optix_debris::GpuDebrisConsts> hc(n);
+  for (size_t i = 0; i < n; ++i) {
+    const double* q = &consts_packed[12 * i];
+    hc[i] = bhs::optix_debris::GpuDebrisConsts{q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], int(q[11])};
+  }
+  S.d_rt_ready = false;
+  return S.gpu_sim().upload_initial(hc, err);
+}
+
+bool debris_gpu_advance_and_build_rt(double target_t, double r_min, double r_max, double mu_max, double rad_at_10M, std::string& err) {
+  auto& sim = S.gpu_sim();
+  if (!sim.advance(target_t, r_min, r_max, mu_max, rad_at_10M, err)) return false;
+#ifdef BHS_HAVE_OPTIX
+  if (!S.optix_rt().build_bvh(sim.d_aabbs, static_cast<unsigned int>(sim.count), err)) return false;
+  S.d_rmin = r_min; S.d_rmax = r_max; S.d_mumax = mu_max;
+  S.d_gridless = 1; S.d_rt_ready = true; S.d_loaded = true;
+  return true;
+#else
+  err = "OptiX 9.1 headers not enabled at compile time";
+  return false;
+#endif
+}
+
+__global__ void k_debris_aabbs_from_pos(const float4* pos_inv2, bhs::optix_debris::DebrisAabb* aabbs, int n) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const float4 p = pos_inv2[i];
+  const float r_sup = p.w > 0.f ? sqrtf(4.5f / p.w) : 0.f;
+  aabbs[i] = bhs::optix_debris::DebrisAabb{p.x - r_sup, p.y - r_sup, p.z - r_sup, p.x + r_sup, p.y + r_sup, p.z + r_sup};
+}
+
+bool debris_upload_rt(const std::vector<float>& pos_inv2, const std::vector<float>& ucov,
+                      double r_min, double r_max, double mu_max, std::string& err) {
+  if (pos_inv2.size() != ucov.size() || (pos_inv2.size() % 4) != 0) {
+    err = "debris_upload_rt: wrong array size";
+    return false;
+  }
+  const size_t n = pos_inv2.size() / 4;
+  if (n > S.d_part_cap) {
+    if (S.d_part_pos) cudaFree(S.d_part_pos);
+    if (S.d_part_vel) cudaFree(S.d_part_vel);
+    CK(cudaMalloc(&S.d_part_pos, std::max<size_t>(1, n) * sizeof(float4)));
+    CK(cudaMalloc(&S.d_part_vel, std::max<size_t>(1, n) * sizeof(float4)));
+    S.d_part_cap = std::max<size_t>(1, n);
+  }
+  auto& sim = S.gpu_sim();
+  sim.count = 0;  // ensure render() reads S.d_part_pos / S.d_part_vel
+  if (n > 0) {
+    CK(cudaMemcpy(S.d_part_pos, pos_inv2.data(), pos_inv2.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(S.d_part_vel, ucov.data(), ucov.size() * sizeof(float), cudaMemcpyHostToDevice));
+  }
+#ifdef BHS_HAVE_OPTIX
+  if (!sim.ensure_capacity(std::max<size_t>(1, n), err)) return false;
+  if (n > 0) k_debris_aabbs_from_pos<<<int((n + 127) / 128), 128>>>(S.d_part_pos, sim.d_aabbs, int(n));
+  if (!S.optix_rt().build_bvh(sim.d_aabbs, static_cast<unsigned int>(n), err)) return false;
+  S.d_rmin = r_min; S.d_rmax = r_max; S.d_mumax = mu_max;
+  S.d_gridless = 1; S.d_rt_ready = true; S.d_loaded = true;
+  return true;
+#else
+  err = "OptiX 9.1 headers not enabled at compile time";
+  return false;
+#endif
+}
 void grmhd_set_half(bool on) { S.grm_half = on; }
 double grmhd_spin() { return S.grm_h.a; }
 

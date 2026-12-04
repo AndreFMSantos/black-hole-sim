@@ -27,7 +27,7 @@ The first pass gave ×2 in flux, not uniform. Investigation, in order:
 4. **σ cut:** along the traced ray only 1.6 % of the emission is at 0.9 < σ < 1, 0 % above: the cut boundary is not the cause.
 
 ## R_high electron model: switched to the EHT convention (2026-11-18)
-Before, `--electrons rhigh` used Θe = Θi (m_p/m_e)/(1 + R) with Θi = (γ−1)u/ρ; ipole and the EHT GRRT formula list use Θe = (m_p/m_e)(γe−1)(γp−1)/((γp−1)+(γe−1)R)·u/ρ with γe = 4/3, γp = 5/3. At R = 20 the old one gave 0.52 of the EHT Θe for a γ = 4/3 snapshot (0.70 for γ = 13/9). Decision (André): adopt the EHT convention.
+Before, `--electrons rhigh` used Θe = Θi (m_p/m_e)/(1 + R) with Θi = (γ−1)u/ρ; ipole and the EHT GRRT formula list use Θe = (m_p/m_e)(γe−1)(γp−1)/((γp−1)+(γe−1)R)·u/ρ with γe = 4/3, γp = 5/3. At R = 20 the old one gave 0.52 of the EHT Θe for a γ = 4/3 snapshot (0.70 for γ = 13/9). Decision (the author): adopt the EHT convention.
 - `--electrons rhigh` is now the EHT convention (`eht_theta_e_coef` in `render.hpp`: Θe = Θi · (m_p/m_e)(2/3)/(γ−1) / (2 + R)); the old one stays as `--electrons rhigh-single`. The frozen apps (v2_x, v3_1) keep the old one.
 - **Point check** (ipole `--trace`, R_high = 20, nearest cell): Θe ours/ipole median **1.011** (p10 0.912, p90 1.114; n_e has the same spread, 0.84–1.09). The formula matches.
 - **Image** (R_high = 20, R_low = 1, β_crit = 1): ipole 0.02616 Jy; ours **0.02397 Jy (−8.4 %)**, L1 13.5 %; the old convention gave 0.00985 Jy (−62 %).

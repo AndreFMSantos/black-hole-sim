@@ -19,6 +19,7 @@
 #include <bhs/turbulence.hpp>
 #include <bhs/vec3.hpp>
 #include <chrono>
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -60,7 +61,8 @@ struct Cli {
   bool radio_cal = false, fit_ne0 = false;  // v2.2b3: radio-mode calibration report (flux in Jy, ring in uas); --fit-ne0 fits ne0 to the target flux
   double d_pc = 0, flux_target = 0, ring_ref = 0, ring_win = 8.0;  // ring_ref: observed diameter (uas); ring_win: maximum radius (M) of the ring search         // source distance (pc) and target total flux (Jy)
   std::string radio_out;                    // --radio-out f.pfm: image in Jy/uas^2
-  bool selftest_denoise = false, denoise_kernels = false;  // hud: interactive window (default on); hud_offline: --hud in --shot/--video
+  bool selftest_denoise = false, denoise_kernels = false, bench_rays = false;
+  int audit_float = 0; unsigned audit_seed = 1;  // hud: interactive window (default on); hud_offline: --hud in --shot/--video
 };
 
 struct RadioStats { double flux_jy = 0, peak_jy_uas2 = 0, peak_tb = 0, ring_diam_uas = 0, ring_diam_M = 0, uas_per_M = 0, cx = 0, cy = 0; };
@@ -72,6 +74,8 @@ static void print_help() {
 Modes:
   --shot out.png      offline render (prints ms/frame per stage, steps per ray)   [--samples N] [--runs R]
   --video out.mp4     H.264 video piped to ffmpeg   --clip spin|orbit|infall|flight [--fps 60] [--seconds S] [--crf 18]
+  --audit-float N     N random extreme scenarios (spin up to 0.9999, camera from the horizon to 2000 M, poles, ergoregion), float and mixed: NaN/inf, rays that do not end, slow frames [--audit-seed S]
+  --bench-rays        per-ray accuracy (vs kerr::trace double, tight tolerances) and speed of the geodesic integrator, float/mixed/double; no window
   --selftest          GPU vs CPU (kerr::trace, NT, boost, accumulation); no window
   (nothing)           interactive window: mouse = orbit, wheel = distance, [ ] spin, D Doppler, G disk, +/- exposure,
                       arrows = sky, P double/float, T reinhard/aces, B bloom, O observer, C cinematic, ESC
@@ -271,6 +275,9 @@ static Cli parse(int argc, char** argv) {
     else if (flag("--nodisk")) p.nodisk = true;
     else if (flag("--no-theta-lut")) p.theta_lut = false;
     else if (flag("--nodoppler")) p.nodoppler = true;
+    else if (flag("--bench-rays")) c.bench_rays = true;
+    else if (flag("--audit-float")) c.audit_float = std::atoi(argv[++i]);
+    else if (flag("--audit-seed")) c.audit_seed = unsigned(std::atoi(argv[++i]));
     else if (flag("--selftest")) c.selftest = true;
     else if (flag("--vsync")) c.vsync = true;
     else if (flag("--help") || flag("-h")) c.help = true;
@@ -1057,6 +1064,110 @@ static int selftest_denoise(const Cli& c) {
   return bad;
 }
 
+// v2.7 audit (notes/physics/27-float-robustness.md) for the Metal integrator: random extreme scenarios, 48x27 rays each, float and mixed.
+// Fails on NaN/inf in the exit direction or a fate = 2 (the ray did not end in max_steps = 20000).
+static int audit_float(const Cli& c) {
+  std::mt19937 rng(c.audit_seed);
+  auto U = [&](double lo, double hi) { return lo + (hi - lo) * std::uniform_real_distribution<double>(0, 1)(rng); };
+  int bad_nan = 0, bad_orbit = 0, scen_bad = 0;
+  double worst_ms = 0;
+  for (int k = 0; k < c.audit_float; ++k) {
+    kcuda::Params p = c.p;
+    p.a = (k % 5 == 0) ? 0.9999 : U(0, 0.9999);
+    const double rp = 1 + std::sqrt(std::max(0.0, 1 - p.a * p.a));
+    const int kind = k % 4;  // 0 near the horizon, 1 inside the ergoregion, 2 ordinary, 3 far
+    p.dist = kind == 0 ? rp * U(1.0005, 1.3) : kind == 1 ? rp + (2.0 - rp) * U(0.05, 0.95) : kind == 2 ? U(5, 60) : U(60, 2000);
+    if (p.dist <= rp) p.dist = rp * 1.001;
+    const int pole = k % 7;
+    p.theta_deg = pole == 0 ? 0.001 : pole == 1 ? 179.999 : U(0.5, 179.5);
+    p.fov_deg = U(1, 170);
+    p.rin = kerr::isco(p.a, true);
+    p.max_steps = 20000;
+    const double tan_half = std::tan(0.5 * p.fov_deg * M_PI / 180.0);
+    std::vector<double> rays;
+    for (int j = 0; j < 27; ++j)
+      for (int i = 0; i < 48; ++i) {
+        const double x = (2.0 * (i + 0.5) / 48 - 1) * tan_half * 16.0 / 9.0, y = (1 - 2.0 * (j + 0.5) / 27) * tan_half, nrm = std::sqrt(1 + x * x + y * y);
+        rays.insert(rays.end(), {1.0 / nrm, y / nrm, -x / nrm});
+      }
+    bool sbad = false;
+    for (auto pr : {kcuda::Precision::Float, kcuda::Precision::Mixed}) {
+      p.prec = pr; p.tol = pr == kcuda::Precision::Float ? 2e-5 : 1e-8;
+      std::vector<kcuda::RayOut> g;
+      const auto t0 = std::chrono::steady_clock::now();
+      kcuda::trace_batch(p, rays, g);
+      worst_ms = std::max(worst_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+      int nn = 0, no = 0;
+      for (auto& r : g) { nn += !(std::isfinite(r.mu_end) && std::isfinite(r.phi_end) && std::isfinite(r.disk_r)); no += r.fate == 2; }
+      if (nn || no) {
+        std::printf("  scen %3d %s a=%.4f r=%.4f th=%.3f fov=%.0f: NaN/inf %d, not ended %d\n", k, pr == kcuda::Precision::Float ? "float" : "mixed", p.a, p.dist, p.theta_deg, p.fov_deg, nn, no);
+        bad_nan += nn; bad_orbit += no; sbad = true;
+      }
+    }
+    scen_bad += sbad;
+  }
+  std::printf("audit-float: %d scenarios (seed %u): %d with problems, NaN/inf rays %d, rays that did not end %d, slowest batch %.0f ms\n", c.audit_float, c.audit_seed, scen_bad, bad_nan, bad_orbit, worst_ms);
+  return scen_bad ? 1 : 0;
+}
+
+// v4.0 port (notes/physics/42-metal-port.md): per-ray accuracy and speed of the Metal geodesic integrator against the CPU reference
+// (kerr::trace, double, atol 1e-13 / rtol 1e-12, r_far 1e10: its own finite-r error is ~b/r_far ~ 1e-9 rad). BHS_METAL_LEGACY=1 / BHS_RTAIL=0 give the A/B.
+static int bench_rays(const Cli& c) {
+  struct Scen { const char* name; double a, theta, dist, fov; };
+  const Scen scs[] = {{"kerr a=0.9 th=80 D=40", 0.9, 80, 40, 40}, {"kerr a=0.7 D=500 fov=4", 0.7, 80, 500, 4}, {"kerr a=0.998 th=30 D=40", 0.998, 30, 40, 40}};
+  const int nx = 128, ny = 72;
+  for (const Scen& sc : scs) {
+    kcuda::Params p0 = c.p;
+    p0.a = sc.a; p0.theta_deg = sc.theta; p0.dist = sc.dist; p0.fov_deg = sc.fov;
+    p0.rin = kerr::isco(sc.a, true);
+    const double tan_half = std::tan(0.5 * sc.fov * M_PI / 180.0);
+    std::vector<double> rays;
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const double x = (2.0 * (i + 0.5) / nx - 1) * tan_half * double(nx) / ny, y = (1 - 2.0 * (j + 0.5) / ny) * tan_half;
+        const double nrm = std::sqrt(1 + x * x + y * y);
+        rays.insert(rays.end(), {double(float(1.0 / nrm)), double(float(y / nrm)), double(float(-x / nrm))});  // float-rounded: the GPU gets float directions
+      }
+    const size_t n = rays.size() / 3;
+    kerr::Options ko; ko.atol = 1e-13; ko.rtol = 1e-12; ko.r_far = 1e10; ko.max_steps = 2000000;
+    std::vector<kerr::Trace> ref(n);
+    for (size_t i = 0; i < n; ++i) ref[i] = kerr::trace(sc.a, sc.dist, sc.theta * M_PI / 180.0, rays[3 * i], rays[3 * i + 1], rays[3 * i + 2], kerr::Disk{p0.rin, p0.rout}, ko);
+    std::printf("== %s (%zu rays, reference: CPU double tol 1e-12)\n", sc.name, n);
+    struct Cfg { const char* name; kcuda::Precision pr; double tol; };
+    for (const Cfg& cf : {Cfg{"float ", kcuda::Precision::Float, 2e-5}, Cfg{"mixed ", kcuda::Precision::Mixed, 1e-8}, Cfg{"double", kcuda::Precision::Double, 1e-8}}) {
+      kcuda::Params p = p0;
+      p.prec = cf.pr; p.tol = cf.tol; p.max_steps = 20000;
+      std::vector<kcuda::RayOut> g;
+      kcuda::trace_batch(p, rays, g);  // warm-up (pipeline compile)
+      double ms = 1e30;
+      for (int r = 0; r < 3; ++r) {
+        const auto t0 = std::chrono::steady_clock::now();
+        kcuda::trace_batch(p, rays, g);
+        ms = std::min(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+      }
+      std::vector<double> de, dr;
+      int fate_bad = 0, hits = 0, nan = 0;
+      double steps = 0;
+      for (size_t i = 0; i < n; ++i) {
+        steps += g[i].steps;
+        const bool rh = ref[i].disk_hit, gh = g[i].disk_hit != 0;
+        const int rf = ref[i].fate == kerr::Fate::Escaped ? 0 : (ref[i].fate == kerr::Fate::Captured ? 1 : 2);
+        if (!(std::isfinite(g[i].mu_end) && std::isfinite(g[i].phi_end))) ++nan;
+        if (rf != g[i].fate || rh != gh) { ++fate_bad; continue; }
+        if (rh) { ++hits; dr.push_back(std::abs(g[i].disk_r - ref[i].disk_r) / ref[i].disk_r); }
+        else if (rf == 0) {
+          auto dir = [](double mu, double ph) { const double st = std::sqrt(std::max(0.0, 1 - mu * mu)); return Vec3{st * std::cos(ph), st * std::sin(ph), mu}; };
+          de.push_back(norm(dir(g[i].mu_end, g[i].phi_end) - dir(std::cos(ref[i].theta_end), ref[i].phi_end)));
+        }
+      }
+      auto q = [](std::vector<double>& v, double f) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, size_t(f * v.size()))]; };
+      std::printf("  %s tol %.0e: %8.2f ms  steps/ray %6.1f | fate mismatch %3d  NaN %d | sky dir max %.1e p99 %.1e med %.1e | disk r rel max %.1e (%d hits)\n",
+                  cf.name, cf.tol, ms, steps / double(n), fate_bad, nan, q(de, 1.0), q(de, 0.99), q(de, 0.5), q(dr, 1.0), hits);
+    }
+  }
+  return 0;
+}
+
 static int selftest(const Cli& c) {
   int bad = 0;
   for (double a : {0.0, 0.9, 0.998})
@@ -1077,7 +1188,8 @@ static int selftest(const Cli& c) {
         }
       std::vector<kcuda::RayOut> g;
       kcuda::trace_batch(p, rays, g);
-      kerr::Options ko; ko.rtol = p.tol; ko.atol = p.tol * 0.1;
+      // reference at r_far = 1e10: the GPU now ends outgoing rays with the analytic tail (asymptotic direction); a CPU ray stopped at 1e6 carries an O(b/r_far) ~ 1.7e-5 rad error of its own
+      kerr::Options ko; ko.rtol = p.tol; ko.atol = p.tol * 0.1; ko.r_far = 1e10; ko.max_steps = 2000000;
       int fate_bad = 0, n = nx * ny, both_esc = 0, hit_both = 0;
       std::vector<double> dang, drad;
       for (int i = 0; i < n; ++i) {
@@ -2075,7 +2187,7 @@ static int radio_cal(Cli& c) {
 int main(int argc, char** argv) {
   Cli c = parse(argc, argv);
   if (c.help) { print_help(); return 0; }
-  const bool is_interactive = c.shot.empty() && !c.selftest && c.video.empty() && !c.radio_cal;
+  const bool is_interactive = c.shot.empty() && !c.selftest && !c.bench_rays && !c.audit_float && c.video.empty() && !c.radio_cal;
   if (is_interactive && !c.prec_set) { c.p.prec = kcuda::Precision::Float; c.p.tol = 2e-5; }  // real time: float (see the notes)
   if (c.nosky) c.sky.clear();
   else {
@@ -2114,6 +2226,8 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (c.selftest_denoise) { c.p.use_sky = false; if (!kcuda::init("", err)) return 1; const int b = selftest_denoise(c); std::printf(b ? "denoiser selftest FAILED\n" : "denoiser selftest OK\n"); return b ? 1 : 0; }
+  if (c.audit_float > 0) return audit_float(c);
+  if (c.bench_rays) return bench_rays(c);
   if (c.selftest) return selftest(c);
   if (c.radio_cal) return radio_cal(c);
   if (!c.route_file.empty()) return route_main(c);

@@ -11,7 +11,7 @@
 namespace bhs::kcuda {
 
 enum class MetricKind { Kerr, KerrNewman, NakedKN, SdS, Wormhole };
-enum class DiskKind { None, NovikovThorne, Newtonian, Thick, Torus, Grmhd, Riaf, Spherical, JetCones, Lamppost };
+enum class DiskKind { None, NovikovThorne, Newtonian, Thick, Torus, Grmhd, Riaf, Spherical, JetCones, Lamppost, Debris };
 
 inline MetricKind metric_kind(const Params& p) {
   if (p.wormhole) return MetricKind::Wormhole;
@@ -28,7 +28,7 @@ inline bool disk_supported(MetricKind m, DiskKind d, const char** why = nullptr)
     case MetricKind::Kerr: return true;
     case MetricKind::KerrNewman:
       if (d == DiskKind::NovikovThorne || d == DiskKind::Newtonian) return true;
-      return no(d == DiskKind::Spherical || d == DiskKind::JetCones ? "this inflow model is defined here, but the volume tracer is Kerr-only for now" : "in Kerr-Newman only the thin disk exists (the layer, the torus and the GRMHD data were built in Kerr)");
+      return no(d == DiskKind::Debris ? "the debris geodesics are Kerr geodesics: Kerr only for now" : d == DiskKind::Spherical || d == DiskKind::JetCones ? "this inflow model is defined here, but the volume tracer is Kerr-only for now" : "in Kerr-Newman only the thin disk exists (the layer, the torus and the GRMHD data were built in Kerr)");
     case MetricKind::NakedKN:
       if (d == DiskKind::Newtonian) return true;
       return no(d == DiskKind::NovikovThorne ? "a naked singularity has no ISCO: Novikov-Thorne is undefined (use the Newtonian profile with --rin)" : "only the thin Newtonian disk (with --rin) exists for a naked singularity");
@@ -38,6 +38,19 @@ inline bool disk_supported(MetricKind m, DiskKind d, const char** why = nullptr)
     case MetricKind::Wormhole: return no("the Ellis wormhole has no stable circular orbits (g_tt = -1): no accretion disk");
   }
   return false;
+}
+
+// Brings the disk parameters back into a supported state after the panel changed the metric. It runs once after ALL widgets (spin and charge can be
+// changed from more than one place, and a collapsed header runs no code). `before` is the metric kind before this frame's changes.
+inline void reconcile_metric(Params& p, MetricKind before) {
+  if (p.lambda > 0.0) p.a = 0.0;  // only Schwarzschild-de Sitter is implemented
+  const MetricKind now = metric_kind(p);
+  if (now == MetricKind::NakedKN || now == MetricKind::SdS) {
+    p.nt = false;  // no ISCO (naked) / not derived (de Sitter): Newtonian profile, which needs an explicit inner radius
+    if (p.rin < 0.0) p.rin = 6.0;
+  } else if (now == MetricKind::KerrNewman && (before == MetricKind::NakedKN || before == MetricKind::SdS)) {
+    p.rin = -1.0;  // back to a black hole: inner edge at the ISCO again
+  }
 }
 
 }  // namespace bhs::kcuda

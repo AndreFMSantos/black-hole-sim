@@ -19,4 +19,28 @@ inline void apply_preset_interstellar(Params& p) {
   p.exposure = 1.6;
 }
 
+// "cinematic2" (disk 2.0, 2026-11-20): the Interstellar look with a crisper rim, rings with dark gaps (the dust lanes) and a two-arm spiral. ARTISTIC like its parent: the lensing is exact,
+// the structure is not physics. Crisper rim: edge_soft 0.2 -> 0.05 also sharpens the lensed image of the disk's far side below the hole (the "ghost"), which the soft rim used to smear.
+// The thin bright arc inside the shadow is the exactly lensed secondary image of the disk (the photon-ring family); it is not boosted.
+inline void apply_preset_cinematic2(Params& p) {
+  apply_preset_interstellar(p);
+  p.edge_soft = 0.05; p.edge_noise = 0.08;
+  p.tex_amp = 0.5;
+  p.ring_amp = 0.35; p.ring_freq = 6.0; p.ring_gap = 0.25;
+  p.arm_m = 2; p.arm_pitch_deg = 20.0; p.arm_amp = 0.3; p.arm_rpat = 14.0;
+}
+
+// "interstellar3d" (approved by the author on 2026-11-28): cinematic2 as a thin 3D volume with domain-warped filaments and dark dust lanes. ARTISTIC.
+// THE ONE DEFINITION of this look: the app scenario and the video (tools/timelapse/render.py) both use it; tests/look_interstellar3d.py compares it with
+// the approved images, so any change of these numbers or of the filament shading fails there. a = 0.6 (the film's Gargantua): the Novikov-Thorne profile
+// is normalised to its peak, and at a = 0.9 the outer disk is too cool to be seen. Camera position and disk time are the caller's.
+inline void apply_preset_interstellar3d(Params& p) {
+  apply_preset_cinematic2(p);
+  p.a = 0.6; p.rout = 19.0; p.edge_soft = 0.06; p.exposure = 1.75; p.fov_deg = 32.0;
+  p.hr = 0.016; p.tau = 2.3; p.flare = 0.10; p.vol_sub = 6; p.disk_filaments = 1.25;
+  p.ring_amp = 0.40; p.ring_freq = 10.0; p.ring_gap = 0.22;
+  p.arm_m = 2; p.arm_pitch_deg = 18.0; p.arm_amp = 0.28; p.arm_rpat = 14.0;
+  p.cine_glare = 0.04;
+}
+
 }  // namespace bhs::kcuda

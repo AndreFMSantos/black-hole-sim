@@ -5,7 +5,7 @@ created: 2026-11-12
 
 # v0.9a2 — Soft, irregular outer edge
 
-André's question (2026-11-12): "the limit is a perfect curved line; is that what happens in real life?". **No.** The hard `r < r_out` cut of v0.8 was an artefact of the model (the Novikov-Thorne emission falls as r⁻³ but the code stopped abruptly at a radius where the brightness was still appreciable), and the outline came out as an exact geometric ellipse. This phase only deals with the edge; the thickness (H/r) and the 3D turbulence stay for v0.9b/v0.9c (roadmap-v0.9-v1.1). **The brightness inside the ISCO (plunging region) was not done**: it needs its own physics (infalling gas, v0.9b / GRMHD).
+The author's question (2026-11-12): "the limit is a perfect curved line; is that what happens in real life?". **No.** The hard `r < r_out` cut of v0.8 was an artefact of the model (the Novikov-Thorne emission falls as r⁻³ but the code stopped abruptly at a radius where the brightness was still appreciable), and the outline came out as an exact geometric ellipse. This phase only deals with the edge; the thickness (H/r) and the 3D turbulence stay for v0.9b/v0.9c (roadmap-v0.9-v1.1). **The brightness inside the ISCO (plunging region) was not done**: it needs its own physics (infalling gas, v0.9b / GRMHD).
 
 ## What changed
 | Piece | Description | Where |
@@ -38,4 +38,4 @@ build/apps/v3_1-kerr-cuda-ui/v3_1-kerr-cuda-ui --shot k.png --a 0.9 --theta 75 -
 - It is still a **thin** disk: the edge is soft in the plane, there is no thickness; the fringe only has an effective optical depth `1−w`, not a radiative-transfer integral (that is v0.9b).
 - The edge noise is **static** (it does not rotate with Ω(r)); v0.9c advects it.
 - The 3-layer limit discards the rest (< 0.1 % transmittance) instead of integrating it.
-- Opt-in: the default look did not change. Making the soft edge the default requires updating the regression golden (`tools/regress_v07d.sh --update`); left for André to decide.
+- Opt-in: the default look did not change. Making the soft edge the default requires updating the regression golden (`tools/regress_v07d.sh --update`); left for the author to decide.

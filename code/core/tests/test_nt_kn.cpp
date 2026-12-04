@@ -27,8 +27,9 @@ TEST_CASE("nt-kn: analytic derivatives of the equatorial metric = finite differe
       const auto m = ntk::eq_metric(r, a, q2);
       auto g = [&](double x) { return ntk::eq_metric(x, a, q2); };
       const double h = 1e-5 * r;
-      CHECK(m.dgtt == doctest::Approx((g(r + h).gtt - g(r - h).gtt) / (2 * h)).epsilon(1e-7));
-      CHECK(m.dgtp == doctest::Approx((g(r + h).gtp - g(r - h).gtp) / (2 * h)).epsilon(1e-7));
+      CHECK(m.dgtt == doctest::Approx((g(r + h).gtt - g(r - h).gtt) / (2 * h)).epsilon(1e-7).scale(0));
+      const double fd_tp = (g(r + h).gtp - g(r - h).gtp) / (2 * h);
+      CHECK(std::abs(m.dgtp - fd_tp) <= 1e-7 * std::abs(fd_tp));  // relative; both are exactly 0 at a = 0
       CHECK(m.dgpp == doctest::Approx((g(r + h).gpp - g(r - h).gpp) / (2 * h)).epsilon(1e-7));
       CHECK(m.gtt * m.gpp - m.gtp * m.gtp == doctest::Approx(-kerr::delta(r, a, q2)).epsilon(1e-12));
     }
@@ -41,11 +42,11 @@ TEST_CASE("nt-kn: q2 = 0 recovers Kerr (E, L, Omega, ISCO, flux) against the clo
       const auto c = ntk::circ(r, a, 0.0);
       CHECK(c.E == doctest::Approx(nt::energy(r, a)).epsilon(1e-11));
       CHECK(c.L == doctest::Approx(nt::ang_mom(r, a)).epsilon(1e-11));
-      CHECK(c.Omega == doctest::Approx(nt::omega(r, a)).epsilon(1e-11));
+      CHECK(c.Omega == doctest::Approx(nt::omega(r, a)).epsilon(1e-11).scale(0));
     }
     CHECK(ntk::isco(a, 0.0) == doctest::Approx(kerr::isco(a)).epsilon(1e-9));
     const double rin = kerr::isco(a);
-    for (double r : {1.3, 2.0, 5.0, 20.0}) CHECK(ntk::flux(rin * r, a, 0.0, rin) == doctest::Approx(nt::flux(rin * r, a)).epsilon(2e-6));
+    for (double r : {1.3, 2.0, 5.0, 20.0}) CHECK(ntk::flux(rin * r, a, 0.0, rin) == doctest::Approx(nt::flux(rin * r, a)).epsilon(2e-6).scale(0));
   }
 }
 
@@ -68,7 +69,7 @@ TEST_CASE("nt-kn: E and L of the circular orbits against eq. (24)-(28) of Puglie
 TEST_CASE("nt-kn: energy conservation Int 4 pi r E F dr = 1 - E_isco in Kerr-Newman (independent check of the flux and the ISCO)") {
   for (auto [a, q2] : {std::pair{0.0, 0.64}, {0.5, 0.25}, {0.8, 0.09}, {0.9, 0.18}, {0.3, 0.9}}) {
     const double rin = ntk::isco(a, q2), Eisco = ntk::circ(rin, a, q2).E;
-    CHECK(ntk::luminosity(a, q2) == doctest::Approx(1.0 - Eisco).epsilon(1e-5));
+    CHECK(ntk::luminosity(a, q2) == doctest::Approx(1.0 - Eisco).epsilon(1e-5).scale(0));
   }
 }
 

@@ -7,10 +7,10 @@ using namespace bhs;
 
 TEST_CASE("volume: scale height H/r = hr (r / r_ref)^flare") {
   volume::Slab s; s.hr = 0.05; s.flare = 0.25; s.r_ref = 10.0;
-  CHECK(s.h(10.0) == doctest::Approx(0.05).epsilon(1e-12));
+  CHECK(s.h(10.0) == doctest::Approx(0.05).epsilon(1e-12).scale(0));
   CHECK(s.h(160.0) == doctest::Approx(0.05 * std::pow(16.0, 0.25)).epsilon(1e-12));
   s.flare = 0.0;
-  CHECK(s.h(3.0) == doctest::Approx(0.05).epsilon(1e-12));
+  CHECK(s.h(3.0) == doctest::Approx(0.05).epsilon(1e-12).scale(0));
 }
 
 TEST_CASE("volume: the vertical integral of alpha over the whole slab equals tau (any r, flare)") {
@@ -63,7 +63,7 @@ TEST_CASE("volume: thick limit gives B, thin limit gives B tau, two layers compo
   CHECK(thick.I.x == doctest::Approx(1.0).epsilon(1e-12));
   CHECK(thick.trans < 1e-20);
   volume::Acc thin; volume::composite(thin, B, 1e-6);
-  CHECK(thin.I.x == doctest::Approx(1e-6).epsilon(1e-6));
+  CHECK(thin.I.x == doctest::Approx(1e-6).epsilon(1e-6).scale(0));
   // front (B1, t1) and then back (B2, t2): I = B1 (1 - e^-t1) + e^-t1 B2 (1 - e^-t2)
   volume::Acc acc;
   volume::composite(acc, Vec3{3, 0, 0}, 0.4);

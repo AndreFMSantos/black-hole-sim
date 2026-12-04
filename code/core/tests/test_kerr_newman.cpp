@@ -63,7 +63,7 @@ TEST_CASE("RN: the Carter tracer reproduces the shadow b_c = r_ph^2/sqrt(Delta(r
     const double sin_alpha = kerr::rn_shadow_b(q2) * std::sqrt(f0) / r0;   // sin(alpha) = b sqrt(f)/r for a static observer
     const double got = std::sin(critical_alpha(q2, r0));
     INFO("q2 = " << q2 << " sin(alpha_c) got " << got << " expected " << sin_alpha);
-    CHECK(got == doctest::Approx(sin_alpha).epsilon(2e-5));
+    CHECK(got == doctest::Approx(sin_alpha).epsilon(2e-5).scale(0));
   }
   // the shadow shrinks with the charge: b_c(0) = sqrt(27) = 5.196152 > b_c(0.9)
   CHECK(kerr::rn_shadow_b(0.0) == doctest::Approx(std::sqrt(27.0))); CHECK(kerr::rn_shadow_b(0.9) < kerr::rn_shadow_b(0.0));

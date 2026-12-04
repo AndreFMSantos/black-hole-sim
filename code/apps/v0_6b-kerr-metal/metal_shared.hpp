@@ -35,6 +35,9 @@ struct MetalKP {
   // Double-float pairs (hi, lo) to keep input precision in mixed/double mode without hardware FP64
   f32_2 a_df, dist_df, theta_df, theta_sin_df, theta_cos_df, rin_df, rout_df, r_far_df, tol_df, phi_atol_df, l_min_df;
   f32_2 fwd_df[3], right_df[3], up_df[3], beta_df[3];
+  // v4.0 port (notes/physics/42-metal-port.md): O1 analytic escape tail beyond r_tail (0 = off), legacy = 1 restores the pre-port integrator (A/B and bisection)
+  f32 r_tail;
+  i32 legacy;
 };
 
 struct MetalTrace {

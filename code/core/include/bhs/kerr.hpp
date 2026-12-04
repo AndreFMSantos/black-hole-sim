@@ -76,6 +76,19 @@ inline double dphi_dtau(double r, double mu, const Consts& c) {
   const double om = std::max(1e-14, 1.0 - mu * mu);
   return c.L / om - c.a + c.a * (r * r + c.a * c.a - c.a * c.L) / delta(r, c.a, c.q2);
 }
+// S1b: the same functions of sigma = sin^2(theta) given directly, and M as a function of chi = 1 - |mu| (sgn = sign of mu). Near a pole mu = +-1 has a spacing of 1e-16
+// while sigma can be 1e-10; chi = 1 - |mu| and sigma = chi (2 - chi) keep the relative precision there.
+inline double dt_dtau_sigma(double r, double sigma, const Consts& c) {
+  const double A = r * r + c.a * c.a, P = A - c.a * c.L;
+  return A * P / delta(r, c.a, c.q2) + c.a * (c.L - c.a * sigma);
+}
+inline double dphi_dtau_sigma(double r, double sigma, const Consts& c) {
+  return c.L / std::max(1e-30, sigma) - c.a + c.a * (r * r + c.a * c.a - c.a * c.L) / delta(r, c.a, c.q2);
+}
+inline double Mchi(double chi, double sgn, const Consts& c) {
+  const double mu = sgn * (1.0 - chi), sigma = chi * (2.0 - chi);
+  return sigma * (c.Q + c.a * c.a * mu * mu) - c.L * c.L * mu * mu;
+}
 
 // ZAMO observer (zero angular momentum) at (r, theta); n = propagation direction of the photon in the
 // local frame (e_r, e_theta, e_phi), unit. Returns the constants and covariant momenta (E = 1).
@@ -154,6 +167,8 @@ struct Options {
   // by pi, even in double). The step is limited to pole_kappa * sqrt(sigma/|sigma''|) when sigma < pole_sigma
   // (sigma'' = -(2M + mu M')): it costs O(log) steps per crossing. 0 turns it off.
   double pole_kappa = 0.5, pole_sigma = 0.2;
+  // S1b: near a pole (|mu| > 0.6) integrate chi = 1 - |mu| instead of mu, so that the polar motion of a meridional ray keeps its relative precision at tight tolerances (see Trace::precision_limited). false = the old mu-only integration.
+  bool polar_chi = true;
   double q2 = 0.0;     // charge^2 (Kerr-Newman)
   // without a horizon (naked singularity) the ray that reaches r < r_min is stopped and marked `singular` (fate = Captured); with a horizon r_min has no effect
   double r_min = 0.05;
@@ -172,8 +187,9 @@ struct Trace {
   int steps = 0;
   // mu = cos(theta) near the pole has a spacing of 1e-16 while sigma = 1 - mu^2 can be 1e-10: the polar motion of a meridional ray (|L| ~ l_min) is then known to ~1e-7 relative, whatever the
   // tolerance. Measured (a = 0.9, theta_o = 60, L at the floor, min_sigma = 3e-10): error in the disk radius 6e-10 at atol 1e-10, 5e-5 at 1e-12, and no hit at all at 1e-14 (14 M steps).
-  // Such a request cannot be honoured by this integrator; kerr_analytic.hpp (note 38) is the reference for these rays.
-  bool precision_limited(double atol) const { return min_sigma < 1e-6 && atol < 1e-11; }
+  // With Options::polar_chi = false such a request cannot be honoured; the default (S1b, chi = 1 - |mu| near the poles) can: 1e-12 and 1e-14 give 3e-11 or better in ~1300 steps (kerr_analytic.hpp, note 38, is still the independent reference).
+  bool chi_polar = false;             // S1b: the polar part was integrated with chi = 1 - |mu| (Options::polar_chi), which removes this limit
+  bool precision_limited(double atol) const { return !chi_polar && min_sigma < 1e-6 && atol < 1e-11; }
 };
 
 // Ray traced from the ZAMO observer at (r0, theta0, phi = 0). (nr, nth, nph): propagation direction
@@ -184,6 +200,7 @@ inline Trace trace(double a, double r0, double theta0, double nr, double nth, do
   if (std::abs(in.L) < opt.l_min) in.L = std::copysign(opt.l_min, in.L == 0.0 ? 1.0 : in.L);
   const Consts c{a, in.L, in.Q, opt.q2};
   Trace out;
+  out.chi_polar = opt.polar_chi;
   int skipped = 0;
   out.L = in.L;
   out.Q = in.Q;
@@ -191,38 +208,54 @@ inline Trace trace(double a, double r0, double theta0, double nr, double nth, do
   const bool naked = r_plus == 0.0;
   const double mu0 = std::cos(theta0), s0 = std::sin(theta0);
   // state in tau' = -tau: reversed velocities, phi' = -dphi/dtau
-  using S = std::array<double, 6>;  // r, dr/dtau', mu, dmu/dtau', phi, t (t - t_obs: -flight time since the observer)
+  using S = std::array<double, 6>;  // r, dr/dtau', mu (or chi = 1 - |mu| in polar mode), its derivative, phi, t (t - t_obs: -flight time since the observer)
   S y{r0, -delta(r0, a, opt.q2) * in.pr, mu0, s0 * in.ptheta, 0.0, 0.0};
+  bool polar = false; double sgn = 1.0;  // polar mode: y[2] = chi = 1 - |mu|, y[3] = dchi/dtau', sgn = sign of mu
+  auto mu_of = [&](const S& q) { return polar ? sgn * (1.0 - q[2]) : q[2]; };
+  auto sigma_of = [&](const S& q) { return polar ? q[2] * (2.0 - q[2]) : 1.0 - q[2] * q[2]; };
+  auto M_of = [&](const S& q) { return polar ? Mchi(q[2], sgn, c) : Mmu(q[2], c); };
   auto f = [&](const S& s) {
+    if (polar) {
+      const double mu = sgn * (1.0 - s[2]), sg = s[2] * (2.0 - s[2]);
+      return S{s[1], 0.5 * dR(s[0], c), s[3], -sgn * 0.5 * dMmu(mu, c), -dphi_dtau_sigma(s[0], sg, c), -dt_dtau_sigma(s[0], sg, c)};
+    }
     return S{s[1], 0.5 * dR(s[0], c), s[3], 0.5 * dMmu(s[2], c), -dphi_dtau(s[0], s[2], c), -dt_dtau(s[0], s[2], c)};
   };
+  // conversion between the two representations, exact at the switch (|mu| ~ 0.5 there: both are well conditioned)
+  auto to_polar = [&](S& q) { const double mu = q[2]; sgn = mu >= 0 ? 1.0 : -1.0; q[3] = -sgn * q[3]; q[2] = 1.0 - std::abs(mu); polar = true; };
+  auto to_mu = [&](S& q) { q[2] = sgn * (1.0 - q[2]); q[3] = -sgn * q[3]; polar = false; };
   double h = 0.02 / r0;
   for (int step = 0; step < opt.max_steps; ++step) {
+    if (opt.polar_chi) {
+      if (!polar && std::abs(y[2]) > 0.6) to_polar(y);
+      else if (polar && y[2] > 0.45) to_mu(y);
+    }
     if (opt.pole_kappa > 0) {
-      const double sig = 1.0 - y[2] * y[2];
+      const double sig = sigma_of(y);
       if (sig < opt.pole_sigma) {
-        const double curv = std::abs(2.0 * Mmu(y[2], c) + y[2] * dMmu(y[2], c));
+        const double mu = mu_of(y), curv = std::abs(2.0 * M_of(y) + mu * dMmu(mu, c));
         h = std::min(h, opt.pole_kappa * std::sqrt(std::max(sig, 1e-300) / std::max(curv, 1e-12)));
       }
     }
     S yn, k1, k7;
     const double err = dp45_step(f, y, h, yn, k1, k7, opt.atol, opt.rtol);
     if (err > 1.0) { h *= step_factor(err); continue; }
+    if (polar && yn[2] > 0.99) { h *= 0.5; continue; }  // a polar step that would reach the equator (the sign of mu would change): shorter
     ++out.steps;
-    out.min_sigma = std::min(out.min_sigma, 1.0 - yn[2] * yn[2]);
+    out.min_sigma = std::min(out.min_sigma, sigma_of(yn));
     // invariants
     const double ir = std::abs(yn[1] * yn[1] - R(yn[0], c)) / (1.0 + yn[1] * yn[1] + std::abs(R(yn[0], c)));
-    const double im = std::abs(yn[3] * yn[3] - Mmu(yn[2], c)) / (1.0 + yn[3] * yn[3] + std::abs(Mmu(yn[2], c)));
+    const double im = std::abs(yn[3] * yn[3] - M_of(yn)) / (1.0 + yn[3] * yn[3] + std::abs(M_of(yn)));
     out.max_inv_err = std::max({out.max_inv_err, ir, im});
     // Projects back onto the surface of the first integrals: the accumulated ABSOLUTE error at large r
     // (where R ~ r^4 is huge) would ruin the relative precision near the hole (small R).
     // Since R(r) and M(mu) are exact for the current r and mu, only the velocity is corrected (sign kept).
     const double yn1 = yn[1], yn3 = yn[3];
     yn[1] = std::copysign(std::sqrt(std::max(R(yn[0], c), 0.0)), yn1);
-    yn[3] = std::copysign(std::sqrt(std::max(Mmu(yn[2], c), 0.0)), yn3);
+    yn[3] = std::copysign(std::sqrt(std::max(M_of(yn), 0.0)), yn3);
 
     // crossing of the equatorial plane (mu changes sign) inside the disk
-    if (disk.r_out > 0 && !out.disk_hit && (y[2] > 0) != (yn[2] > 0)) {
+    if (!polar && disk.r_out > 0 && !out.disk_hit && (y[2] > 0) != (yn[2] > 0)) {
       // cubic Hermite of mu (value and derivative at both ends) -> root by bisection in s in [0,1]
       auto herm = [&](int i, int di, double s) {
         const double h00 = 2 * s * s * s - 3 * s * s + 1, h10 = s * s * s - 2 * s * s + s;
@@ -250,7 +283,7 @@ inline Trace trace(double a, double r0, double theta0, double nr, double nth, do
     if (naked ? y[0] < opt.r_min : y[0] < r_plus + 1e-3) { out.fate = Fate::Captured; out.singular = naked; return out; }
     if (y[0] > opt.r_far && y[1] > 0) {
       out.fate = Fate::Escaped;
-      out.theta_end = std::acos(std::clamp(y[2], -1.0, 1.0));
+      out.theta_end = polar ? (sgn > 0 ? 2.0 * std::asin(std::sqrt(std::clamp(0.5 * y[2], 0.0, 1.0))) : M_PI - 2.0 * std::asin(std::sqrt(std::clamp(0.5 * y[2], 0.0, 1.0)))) : std::acos(std::clamp(y[2], -1.0, 1.0));
       out.phi_end = y[4];
       return out;
     }

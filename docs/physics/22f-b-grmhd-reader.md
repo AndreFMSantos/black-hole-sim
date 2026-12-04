@@ -5,7 +5,7 @@ created: 2026-11-12
 
 # v2.2f-b — GRMHD snapshot reader (Illinois) and `--disk-model grmhd` mode
 
-André's decision (2026-11-12): option 1 (reader), then option 3 (run the GRMHD ourselves); the neural network is set aside ([22f2-neural-compression](22f2-neural-compression.md)); the interactive mode is treated as a performance question (final section). Context: [22f-grmhd-snapshot](22f-grmhd-snapshot.md), [22b-radio-torus](22b-radio-torus.md), sources in [references](../REFERENCES.md).
+The author's decision (2026-11-12): option 1 (reader), then option 3 (run the GRMHD ourselves); the neural network is set aside ([22f2-neural-compression](22f2-neural-compression.md)); the interactive mode is treated as a performance question (final section). Context: [22f-grmhd-snapshot](22f-grmhd-snapshot.md), [22b-radio-torus](22b-radio-torus.md), sources in [references](../REFERENCES.md).
 
 ## Pipeline
 1. **`code/tools/convert_grmhd.py`** (HDF5 → `.bgm`, numpy float64, 2.4 s per snapshot): builds the native FMKS metric `g = Jᵀ g_KS J` (with analytic `dθ/dX1` and `dθ/dX2`), `u^μ` and `b^μ` with the pyharm conventions, and writes per cell `ρ, Θ_i = (Γ−1)UU/ρ, |b|, β = P_g/P_mag, u^μ_KS, b̂^μ_KS` (12 `float32`, 226.5 MB). Invariants over **all** 4.72 M cells, in float64: `|u·u + 1| ≤ 9e-14`, `|b̂·u| ≤ 1.7e-14`.

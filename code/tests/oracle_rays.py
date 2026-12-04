@@ -65,5 +65,16 @@ with tempfile.TemporaryDirectory() as tmp:
             if not ok:
                 print(f"FAILED {name}: {what}")
                 bad += 1
+        if key == "a0.9_i70":
+            df64m = dump(tmp, key + "-df64m", args + ["--prec", "df64-mixed", "--tol", "1e-8"])
+            df64f = dump(tmp, key + "-df64", args + ["--prec", "df64", "--tol", "1e-8"])
+            fm, dm, rm = errors(ref, df64m)
+            f4, d4, r4 = errors(ref, df64f)
+            print(f"{'':11s} df64-mixed: fate diff {fm} | sky p99 {q(dm, .99):.2e} | disk r p99 {q(rm, .99):.2e}   df64: fate diff {f4} | sky max {d4[-1]:.2e} | disk r max {r4[-1]:.2e}")
+            for ok, what in [(fm == 0, "df64-mixed: no fate/disk-hit difference"), (q(dm, .99) < 1e-6 and q(rm, .99) < 1e-6, "df64-mixed: p99 sky and disk r < 1e-6"),
+                             (f4 == 0, "df64: no fate/disk-hit difference"), (d4[-1] < 1e-7 and r4[-1] < 5e-7, "df64: sky max < 1e-7 and disk r max < 5e-7")]:
+                if not ok:
+                    print(f"FAILED {name}: {what}")
+                    bad += 1
 print("oracle rays OK" if not bad else f"oracle rays: {bad} checks FAILED")
 sys.exit(1 if bad else 0)

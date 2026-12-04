@@ -86,14 +86,15 @@ def sample(d, lk, pts, fields):
     return res, done
 
 
-def convert(path_in, path_out, a=0.9375, n=(192, 128, 128), rin=1.4, rout=100.0):
+def convert(path_in, path_out, a=0.9375, n=(192, 128, 128), rin=1.4, rout=100.0, hslope=1.0):
     import bin_convert
     d = bin_convert.read_binary(path_in)
     d['mb_data'] = {k: np.asarray(v) for k, v in d['mb_data'].items()}
     lk = build_lookup(d)
     n1, n2, n3 = n
     startx1 = np.log(rin); dx1 = (np.log(rout) - startx1) / n1; dx2 = 1.0 / n2; dx3 = 2 * np.pi / n3
-    th = (np.arange(n2) + 0.5) * dx2 * np.pi
+    X2 = (np.arange(n2) + 0.5) * dx2
+    th = np.pi * X2 + 0.5 * (1.0 - hslope) * np.sin(2.0 * np.pi * X2)
     ph = (np.arange(n3) + 0.5) * dx3
     TH, PH = np.meshgrid(th, ph, indexing='ij')
     out = np.empty((n1, n2, n3, NF), dtype=np.float32)
@@ -144,10 +145,10 @@ def convert(path_in, path_out, a=0.9375, n=(192, 128, 128), rin=1.4, rout=100.0)
     hdr = bytearray(256)
     hdr[0:4] = b'BGM1'
     struct.pack_into('<5I', hdr, 4, n1, n2, n3, NF, 0)
-    struct.pack_into('<16d', hdr, 24, startx1, dx1, dx2, dx3, a, 1.0, 1e4, 14.0, 0.82, GAM, t, 0, 0, 0, 0, 0)
+    struct.pack_into('<16d', hdr, 24, startx1, dx1, dx2, dx3, a, hslope, 1e4, 14.0, 0.82, GAM, t, 0, 0, 0, 0, 0)
     with open(path_out, 'wb') as fo:
         fo.write(hdr); fo.write(np.ascontiguousarray(out).tobytes())
-    print(f"{path_in} -> {path_out}: {n1}x{n2}x{n3}x{NF} float32 = {out.nbytes/1e6:.1f} MB; a = {a}, t = {t}, r in [{rin}, {rout}]")
+    print(f"{path_in} -> {path_out}: {n1}x{n2}x{n3}x{NF} float32 = {out.nbytes/1e6:.1f} MB; a = {a}, t = {t}, r in [{rin}, {rout}], hslope = {hslope}")
     print(f"points outside the mesh: {uncovered}; invariants (float64): max |u.u + 1| = {worst_uu:.2e}, max |bhat.u| = {worst_bu:.2e}")
     return out
 
@@ -156,4 +157,4 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     opts = dict(zip(args[2::2], args[3::2]))
     convert(args[0], args[1], a=float(opts.get('--a', 0.9375)), n=tuple(int(v) for v in opts.get('--n', '192,128,128').split(',')),
-            rin=float(opts.get('--rin', 1.4)), rout=float(opts.get('--rout', 100.0)))
+            rin=float(opts.get('--rin', 1.4)), rout=float(opts.get('--rout', 100.0)), hslope=float(opts.get('--hslope', 1.0)))

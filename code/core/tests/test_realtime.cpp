@@ -52,7 +52,7 @@ TEST_CASE("lut: nodes equal blackbody::rgb and lookup interpolates between them"
   REQUIRE(d.size() == size_t(lut::kN) * 3);
   for (int i : {0, 10, 500, 1023}) {
     const Vec3 ref = blackbody::rgb(lut::temperature_at(i));
-    CHECK(d[3 * i] == doctest::Approx(ref.x).epsilon(1e-6));
+    CHECK(d[3 * i] == doctest::Approx(ref.x).epsilon(1e-6).scale(0));
     CHECK(d[3 * i + 1] == doctest::Approx(ref.y).epsilon(1e-6));
     CHECK(d[3 * i + 2] == doctest::Approx(ref.z).epsilon(1e-6));
   }

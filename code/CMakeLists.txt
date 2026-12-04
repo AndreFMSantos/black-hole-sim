@@ -65,7 +65,9 @@ if(NOT APPLE AND CMAKE_CUDA_COMPILER)
   endif()
   add_subdirectory(apps/v3_1-kerr-cuda-ui)
   add_subdirectory(apps/v4_0-metric-api)  # v4.0: Metric / DiskModel / Observer templates; goldens from the frozen v3_1
+  add_subdirectory(apps/v4_0-rtx5080-lab)  # RTX 5080 Hardware Recruitment Lab (Priorities #5-#7)
 endif()
 if(APPLE)  # v0.6b-metal: Kerr em Metal (Apple Silicon)
   add_subdirectory(apps/v0_6b-kerr-metal)
+  add_subdirectory(apps/v4_0-metric-api-metal)  # v4.0 host (UI, CLI, flight) on a Metal backend
 endif()

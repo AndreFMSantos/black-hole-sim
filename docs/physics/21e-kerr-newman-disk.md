@@ -1,6 +1,6 @@
 # v2.1e — Novikov–Thorne/Page–Thorne thin disk in Kerr–Newman (2026-11-15)
 
-André's request: "do it properly" for the disk of the charged variants (before: Newtonian profile, no redshift, wrong ISCO). Sources read by a subagent (see `lit-verification.md`): Page & Thorne 1974 (eq. 7, 11–13), Bardeen–Press–Teukolsky 1972 (Kerr), Pugliese, Quevedo & Ruffini 2013 (arXiv:1303.6250; E, L of circular orbits), Guo et al. 2024 (arXiv:2411.07914; redshift in KN), Hassani 2026 (general form of Ω).
+The author's request: "do it properly" for the disk of the charged variants (before: Newtonian profile, no redshift, wrong ISCO). Sources read by a subagent (see `lit-verification.md`): Page & Thorne 1974 (eq. 7, 11–13), Bardeen–Press–Teukolsky 1972 (Kerr), Pugliese, Quevedo & Ruffini 2013 (arXiv:1303.6250; E, L of circular orbits), Guo et al. 2024 (arXiv:2411.07914; redshift in KN), Hassani 2026 (general form of Ω).
 
 ## Physics (M = 1, a ≥ 0, q² = Q², a² + q² < 1, neutral particles, prograde equatorial circular orbits)
 - Equatorial KN metric: `N = 2r − q²`; `g_tt = −1 + N/r²`, `g_tφ = −aN/r²`, `g_φφ = r² + a² + a²N/r²`; determinant of the (t, φ) block = −Δ, `Δ = r² − 2r + a² + q²`; `g_rr = r²/Δ`, `g_zz = 1` ⇒ `e^{ν+ψ+μ} = r`, as in Kerr (verified).

@@ -5,7 +5,7 @@ created: 2026-11-13
 
 # v1.1 — Time-lapse of the journey
 
-André's decision (2026-11-12), in roadmap-v0.9-v1.1: **simple chronological style**, a single video in which the black hole evolves from version to version **always from the same perspective**: when the version changes the camera carries on where it was, only what is rendered changes. Target duration 2–3 min; the soft edge goes into the segments with a realistic disk; final format to be decided (suggestion 4K H.265).
+The author's decision (2026-11-12), in roadmap-v0.9-v1.1: **simple chronological style**, a single video in which the black hole evolves from version to version **always from the same perspective**: when the version changes the camera carries on where it was, only what is rendered changes. Target duration 2–3 min; the soft edge goes into the segments with a realistic disk; final format to be decided (suggestion 4K H.265).
 
 ## Global camera C(t)
 `tools/timelapse/camera.py`: a function of the **global video time only**, the same for all segments.
@@ -33,11 +33,11 @@ Each clip carries a card (version + key number) with a fade and leaves before th
 
 ## Honest choices and deviations from the specification
 1. **"Authentic" source:** the specification said to rebuild each version in a `git worktree` of the tag. Checked with `git diff tag HEAD`: the v0.1, v0.2, v0.3 and v0.5b apps are **identical** to those of the tags; v0.4 and v0.6a later gained `--phi` (azimuth) and `--observer`; v0.3 had no `--phi`, added now (with `--phi 0` the PNG is byte-identical to the original: `cmp`). So the executables from HEAD are used, which are the same physics with the azimuthal camera the time-lapse needs.
-2. **CUDA versions (v0.6b to v0.9) = the current executable with the flags of the time** (`--profile newtonian` for v0.4–v0.6, `--cinematic`, `--hr`...), not recompiled from the tags. The earlier milestones recorded "byte-identical default look" in the regressions (ctest `v07d`), but **I did not repeat that comparison with the tags** for the time-lapse. (Since 2026-11-16 the code of each milestone also exists as its own folder: see `AGENTS.md` §3.)
+2. **CUDA versions (v0.6b to v0.9) = the current executable with the flags of the time** (`--profile newtonian` for v0.4–v0.6, `--cinematic`, `--hr`...), not recompiled from the tags. The earlier milestones recorded "byte-identical default look" in the regressions (ctest `v07d`), but **I did not repeat that comparison with the tags** for the time-lapse. (Since 2026-11-16 the code of each milestone also exists as its own folder: see `code/apps/`.)
 3. **v0.1 and v0.2 were interactive OpenGL windows**: `v1_1-record-2d` uses the same `core` (same integrators, `schw::trace`), the same colours/dashes/horizon, with a software rasteriser (2×2 supersampling). It is not the original OpenGL.
 4. **Virtual camera:** in the CUDA segments the camera is not a ship: the new mode `"camera_path": true` (route.hpp) follows the waypoint spline exactly, without dynamics, with a static observer; only the final segment uses the ship with thrust. Test: `route camera_path` (144 core tests).
 5. **Resolution:** the container is 4K; the historical segments are rendered at 1080p (CPU at 720p) and upscaled by Lanczos; only s12 is native 4K.
-6. The v2.x scenario (radio mode, GRMHD) is **not** included: the specification closes the video on the v1.0 route and says the variants only come in if André asks.
+6. The v2.x scenario (radio mode, GRMHD) is **not** included: the specification closes the video on the v1.0 route and says the variants only come in if the author asks.
 
 ## Errors caught
 - **Outdated executable:** the CUDA segments of the first draft showed only stars; `v0_6b-kerr-cuda` had not been recompiled after adding `camera_path` (I only rebuilt the tests target), so the waypoints ran in dynamic mode and the camera "flew". Lesson: rebuild the application target, not only the tests; the full draft caught it before the final render.
@@ -63,9 +63,9 @@ Real times (RTX 5080 shared with the AthenaK run, which slowed from 6.6 to ~7 s/
 
 Two performance problems solved midway (image verified equal before and after): the light scene of `v1_1-record-2d` took ~10 s/frame (captured rays with hundreds of thousands of sub-pixel segments → the ones shorter than 0.5 px are merged; MAE 1.2/255 from alpha accumulation, same structure), and then ~3.3 s/frame with the rotated camera (the bounding box of a diagonal line is almost the whole screen → only the strip of each segment is traversed; difference 0 and ~0.12 s/frame).
 
-To be decided (André): keep 4K (or 1080p), royalty-free music (the video is silent), whether any segment should last longer/shorter, and whether the v2.x variants (radio/GRMHD) come in as an extra segment before the final route.
+To be decided (the author): keep 4K (or 1080p), royalty-free music (the video is silent), whether any segment should last longer/shorter, and whether the v2.x variants (radio/GRMHD) come in as an extra segment before the final route.
 
-## Camera orbital speed: is it physically reasonable? (André's analysis, 2026-11-13; script `scratchpad/orbit_phys.py`)
+## Camera orbital speed: is it physically reasonable? (the author's analysis, 2026-11-13; script `scratchpad/orbit_phys.py`)
 **Conclusions:**
 1. **The speed itself is possible and even modest.** A prograde Kerr circular geodesic orbit (a = 0.9) at r = 40 M has Ω = 0.00394 rad/M, period 1595 M and **v = 0.161c** (γ = 1.013), in free fall, without thrust. The video's 4°/s rotation is that orbit if **1 s of video = 17.7 M**; one turn takes 90 s of video. Closer is faster: r = 33: 0.177c; r = 26: 0.200c; r = 20: 0.229c.
 2. **If the observer were a real ship** (the tables depend on the mass; M = GM/c³): for M87\* (6.5e9 M☉) 1 s of video = 5.7e5 s ≈ 6.6 days, the tides are ~6e-14 m/s² (null); for Sgr A\* 1 s = 361 s; for 10 M☉ r = 40 M is 591 km, the orbit lasts 0.079 s and the tide on a 2 m ship is 2.6e4 m/s² (≈ 2600 g: lethal). **Physically viable only for supermassive black holes.**
@@ -76,4 +76,4 @@ To be decided (André): keep 4K (or 1080p), royalty-free music (the video is sil
 ## English version (2026-11-13)
 The titles are only assembly text (drawtext), so **no frame needs re-rendering**: `assemble.py --lang en` recreates the clips with cards and the final video (`timelapse_en.mp4`; the clips stay cached as `titled_en.mov`, the frames/`seg.mov` are not touched). It runs on the CPU only (ffmpeg, `nice -n 19`, 6 threads), without the GPU. The Portuguese video is kept.
 
-> Note (2026-11-16): GPU segments rendered with a non-zero `--phi` between v2.7 and v3.1 ignored the camera azimuth (bug: `k.phi` inside a comment); the GPU segments of the v3 video need re-rendering (see `tasks.md`).
+> Note (2026-11-16): GPU segments rendered with a non-zero `--phi` between v2.7 and v3.1 ignored the camera azimuth (bug: `k.phi` inside a comment); the GPU segments of the v3 video needed re-rendering.
